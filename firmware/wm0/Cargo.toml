@@ -1,0 +1,13 @@
+[package]
+name = "wm0"
+version = "0.1.0"
+edition = "2021"
+description = "MT6639 open WM-responder firmware skeleton (FW-0: keep-alive)"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+lto = true
+opt-level = "s"
+panic = "abort"

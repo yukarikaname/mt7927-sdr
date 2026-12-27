@@ -1,0 +1,17 @@
+# Vendor blobs and decompiler output are analysis inputs, never committed.
+research/
+*.bin
+*.dat
+*.zip
+!tools/**/*.bin
+target/
+__pycache__/
+*.pyc
+# Generated test vectors (contain vendor blob bytes via FW_SCATTER payloads).
+build/
+# Renode simulation downloads (the 87 MB osx-arm64 dmg; re-downloadable).
+sim/dl/
+.git-history-backup*/
+.lab_host
+.lab_user
+.lab_sudo_pw

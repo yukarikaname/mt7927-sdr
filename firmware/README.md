@@ -1,0 +1,206 @@
+# Open firmware (wm0) — MT6639 WM replacement
+
+Goal: replace the vendor WM (encrypted `WIFI_RAM_CODE_MT6639_2_1.bin`
+region 0 at `0x0091c000`) with open code, so the DFE/ICAP tap feed,
+the pool and the DMA export are ours to program. This is the unblock
+path for every RF-capability gap (roadmap items 1/2/4/5; see the
+reference-comparison table in `docs/roadmap.md`).
+
+## Why this is reachable
+
+- The host load sequence (protocol.md §4) is driven by the **patch**
+  (section 0, PLAIN) — it stays vendor. The driver streams RAM regions
+  per the region table, then `FW_START_REQ` with OVERRIDE jumps to
+  `0x0091c000`. Replacing that one region's payload replaces the WM
+  entry without touching the download path.
+- The RAM image file format is fully decoded (`proto::image`, verified
+  against the vendor MT6639/MT7925 binaries): region data || opaque
+  marker || 40-byte region table || 36-byte trailer. The driver reads
+  only the trailer + table; a PLAIN region (feature bit 0 clear) makes
+  `gen_dl_mode` emit NEED_RSP without encryption — the on-chip loader
+  stores the payload as-is.
+- The MT6639 RAM image has **no NON_DL/CLC region** (unlike MT7925),
+  so there is no CLC scan to satisfy.
+- The pump already proves the MCU can program the whole ICAP/DFE
+  register set from injected code — the priming sequence just has to
+  move from "poke knobs beside the WM" to "own the bring-up".
+
+## Layout
+
+| Piece | Role |
+|:--|:--|
+| `proto/` | host-side core (std, `cargo test`): RAM-image parse/build, command-id + framing codec, dl-mode derivation |
+| `wm0/` | the responder firmware itself (no_std, riscv32imac, linked at `0x0091c000`) |
+
+## Milestones
+
+- **FW-0a (done, host-side):** image format decoded + `proto` crate with
+  golden-vector tests against the vendor MT6639 region table; wm0
+  skeleton builds (bss zero, readiness bits `0x7c0600f0[1:0] = 3`,
+  heartbeat word at MCU `0x00415000` / host `0x095000` tail).
+- **FW-0b (done, hardware-verified 2026-12-27):** image tooling
+  (`tools/build_fw_image.py`: ELF → region-0 payload + 16-byte PDA
+  trailer + vendor-identical marker; regions 1-5 NON_DL len=0) +
+  `diskless_load.sh ram` mode. Two fires:
+  - attempt 1 (no PDA word): driver loaded the image (trailer strings
+    printed, FW_START acked) but the region never executed — N9_RDY
+    timeout. The loader silently rejects PDA-failing regions.
+  - attempt 2 (PDA fixed): **wm0 RUNS** — heartbeat word at host
+    `0x095000` ticks `0x06 → 0x0e → 0x15` (rawbar window reads), and
+    the driver's N9_RDY poll passes (the attempt-1 timeout message is
+    gone). Open code on the WM core, proven on silicon.
+  - remaining gap: the driver's post-load sequence (`mt7925_run_firmware`:
+    CHIP_CONFIG NIC_CAPA query, CLC, fw-log) gets no answer from wm0 →
+    3 s MCU timeout → reset loop → no wiphy. That is FW-1.
+- **FW-1 (next) — mechanism FOUND (w1700k upstream docs, fetched
+  2026-12-27 from the main branch of github.com/h0m3us3r/w1700k-sdr:
+  fw_format.h, rom_patch.h, mcu_cmd.h, mcu_irq.h, mac.h — kept as
+  LOCAL analysis input in the gitignored `research/w1700k-ref/`, not
+  redistributed here because the upstream repo's license is
+  NOASSERTION; re-fetch from that URL after cloning).** The MT7996
+  (same generation) FW_START protocol:
+
+  - The ROM handler (`fwDownloadWifiStart`, retail MT7996 0x00838c7a)
+    records the RAM type bit `(option >> 2) & 3` (0=WM, 1=WA, 2=DSP)
+    in a downloaded mask (MT7996: u16 @ 0x0222b53e) and compares it
+    with a required mask (0x0222b540, ORed with 7 by ROM 0x00839446).
+  - **Every FW_START but the completing one is answered at once.** On
+    the completing one the ROM keeps its sequence (u8 @ 0x0222b588),
+    goes to FW_STATE 2, starts the cores — and **the started firmware
+    sends the reply**: the ROM download-event routine (MT7996:
+    0x0083891c, called with `(seq, status)`).
+  - MT7927/MT6639 has ONE RAM type (WM) → our FW_START **is** the
+    completing one → the ROM never acks it → **wm0 must call the
+    MT6639 download-event routine with the pending (seq, status)** —
+    that is the missing FW_START ack (fw0/fw0c/fw0d/fw0e all
+    consistent: vendor WM acks because it calls the routine; wm0 does
+    not; the no-PDA attempt acked instantly because a rejected region
+    never completes the mask).
+  - The WM entry address is kept by the ROM at MT7996 0x0222b4fc;
+    the mask/seq words live in ULM2 SYSRAM (0x022xxxxx — MT6639's
+    ULM2 too: RAM region 1 loads at 0x02212800).
+  - Post-load host commands: the running firmware answers them
+    (MT7996 mcu_cmd.h: "running firmware answers on RX1"; mac.h: the
+    vendor WM's main-task loop processes WSYS/CHIP_CONFIG/EFUSE and
+    reports its own PLE/PSE/PP resources for NIC_CAPA). Command
+    delivery to the WM core goes through the interrupt machinery
+    (mcu_irq.h: WM CIRQ @ 0x89010000 with software-IRQ triggers,
+    firmware IRQ descriptor table in ULM2, CCIF inter-processor
+    mailboxes, 48 channels).
+
+- **fw0f (2026-12-27): the driver-patch fallback WORKS and pins the
+  wall exactly.** Patched `mt76-connac-lib.ko`
+  (`mt76_connac_mcu_start_firmware` → `wait_resp=false`, the
+  mt7922-sdr pattern; distro backup in `distro-kbackup/`, installed
+  persistently under the distro's hyphenated name + `depmod -a`) +
+  wm0 image:
+  - the FW_START timeout is GONE (fire-and-forget) — the driver walks
+    past `load_ram`;
+  - **the N9_RDY poll PASSES** — wm0's direct `0x7c0600f0 |= 3` store
+    lands from the WM core (no "Timeout for initializing firmware");
+  - the new wall is `Message 0002000e (seq N) timeout` —
+    `MCU_UNI_CMD(CHIP_CONFIG)` = the NIC_CAPA query, the first
+    runtime command, which the vendor WM answers with its own
+    PLE/PSE/PP resources (mac.h). wm0 is silent → reset loop.
+  - **Reload gotcha (two failed attempts)**: `rmmod mt7925e` — and
+    even `modprobe -r mt7925e` — leave `mt792x_lib` holding
+    `mt76_connac_lib` in memory; `modprobe` then REUSES the loaded
+    distro module. Remove the full chain explicitly
+    (`mt7925e mt7925_common mt792x_lib mt76_connac_lib mt76`) before
+    reloading, or the patched module never loads.
+
+  So the entire firmware-load sequence now completes under open
+  firmware; the only remaining gate is **wm0 answering runtime
+  commands** (NIC_CAPA first). Three strategies, in investigation
+  order:
+  - **C (cheap, do first):** find the WM command-delivery mechanism —
+    SYSRAM diff during the 3 s NIC_CAPA wait (the unconsumed command
+    frame sits somewhere host-visible) or RE of the patch's dispatch
+    for the WM forward. If delivery is a SYSRAM mailbox the WM reads,
+    wm0 v4 = mailbox poll + rxd reply on the RX6 ring.
+  - **A:** wm0 implements the full command loop (needs C's answer +
+    the MT6639 event-routine for the stock-driver FW_START path).
+  - **B:** patch the driver further (tolerate/synthesize the
+    post-load commands host-side) — the SDR goal does NOT need working
+    WiFi under wm0, only a stable non-resetting driver + the win node;
+    a wiphy with synthesized/minimal capabilities may be enough.
+
+- **fw0g/fw0i/fw0j (2026-12-27): the command is NOT in the rings —
+  strategy B chosen.** Empirical chain:
+  - fw0g: byte-level search of the host-visible SYSRAM window
+    (BAR 0x80000-0x9ffff, snapshots mid-wait ×2 cycles) for the
+    NIC_CAPA frame (`0e 00 00 a0` header, `03 00 04 00` body): **zero
+    hits**. RDY register read directly via the BAR 0x0e00f0 CONN_INFRA
+    alias = **0x3** (wm0's write lands — fw0f's inference, now proven).
+    Note: NIC_POWER_CTRL at the top of each load cycle re-inits the
+    whole SYSRAM window (baseline-vs-mid diffs are ~97% power-cycle
+    noise, not command activity).
+  - fw0g (regs): MCU_DMA0 (BAR 0x02000 = MCU 0x54000000) RX ring
+    registers show only RX2/RX3 programmed: descriptor bases
+    **0x0226ca00 / 0x0226cc80** (ULM2 — outside the host allowlist),
+    count 0x28, idx 0x27.
+  - fw0i: wm0 v3 dumps 0x0226c800-0x0226d800 into the capture window
+    every heartbeat: descriptors point at payload slots 0x0226b8xx /
+    0x02269xxx, **static across the whole NIC_CAPA wait**.
+  - fw0j: wm0 v4 dumps the full ring area (0x02269f00-0x0226d7ff,
+    3584 words) + the ring registers (0x54000500, 16 words): **ring
+    idx frozen at 0x27 across all three mid-wait dumps, no NIC_CAPA
+    signature in payloads or descriptors**. The command never touches
+    these rings — delivery to the WM is not via the MCU_DMA0 RX
+    rings (FIFO/SW-int/CCIF-register path, or patch-internal state).
+  - RE check: the patch dispatch's tail target ROM 0x8135de is a
+    power/ownership state machine (0x7c098000 regs + ecall), not the
+    command dispatcher.
+  → **Strategy B** (driver tolerates/synthesizes the post-load
+  commands) is the bounded path to a stable platform under wm0;
+  the delivery-mechanism RE stays open for strategy A.
+
+  **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
+  the gitignored local analysis dump `research/mt6639_rom_800000.bin`
+  + `tools/rom_disasm.py`):
+  1. Find the MT6639 `fwDownloadWifiStart` handler + download-event
+     routine + mask/seq/entry words (ROM is the same family; the
+     MT6639 FW_STATE setter/getter were found at 0x837d1c/0x837d32,
+     API table slots 0x825368/0x82536c).
+  2. wm0 v3: at entry, call the event routine with the pending
+     FW_START (seq, status=0) → driver's FW_START wait completes.
+  3. wm0 v4: command-receive loop (ring/IRQ mechanism per the
+     MT6639 ROM) answering at least CHIP_CONFIG NIC_CAPA + WSYS
+     fw-log so `run_firmware` completes and wiphy registers.
+  4. Fallback if RE stalls: patch the driver's
+     `mt76_connac_mcu_start_firmware` to `wait_resp=false`
+     (mt7922-sdr's proven pattern) — trades the FW_START ack for
+     proceeding; the NIC_CAPA wall then defines FW-1's scope exactly.
+- **FW-1:** command subset (protocol.md §6) answered from wm0 side if
+  the patch does not already cover post-load commands (CHIP_CONFIG/
+  NIC_CAPA, WSYS fw-log); RE of patch section 0 command handlers first.
+- **FW-2:** DFE/ICAP bring-up owned by wm0 — replace the pump's knob
+  pokes with a full priming sequence; target: live RF at the tap
+  (roadmap item 1 unblocked).
+- **FW-3:** pool ring + WFDMA export → continuous streaming (item 2).
+- **FW-4:** tuning/gain registers (item 4), wideband widths (item 5).
+
+## Build
+
+```sh
+# host-side core
+(cd firmware/proto && cargo test)
+
+# responder firmware
+cd firmware/wm0 && cargo build --release   # riscv32imac via .cargo/config.toml
+# -> target/riscv32imac-unknown-none-elf/release/wm0  (ELF; linker wm0.ld @0x0091c000)
+```
+
+## Safety notes
+
+- Vendor `.xz` files on the lab host are NEVER written (diskless overlay only;
+  same discipline as the pump path).
+- First fires run with the wired-SSH recovery path (enp11s0) and a
+  power-cycle fallback: a responder that fails to come up leaves the
+  driver polling N9_RDY until timeout — recoverable by `rmmod/modprobe`.
+- The heartbeat word gives a host-visible liveness signal before any
+  command handling exists.
+- Trailer CRC: the driver never checks it; `proto::build` writes 0. If
+  FW-0b fires show a loader-side rejection, the CRC algorithm becomes a
+  RE target (MtkWifiTools in the gitignored local `research/` tree is
+  the first place to look).

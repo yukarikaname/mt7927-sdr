@@ -1,0 +1,47 @@
+ Attribution: this one-line change modifies the MediaTek mt76 driver source
+ (mt76_connac_mcu.c, linux 7.3.10), SPDX-License-Identifier:
+ BSD-3-Clause-Clear, copyright MediaTek Inc. and contributors — the
+ upstream file keeps its own SPDX/copyright header in the kernel tree;
+ full license text in LICENSES/BSD-3-Clause-Clear (this directory). The
+ change recorded here is part of this project's MIT-licensed sources.
+
+ FW_START fire-and-forget (mt7922-sdr pattern) for the open-firmware path.
+ 
+ The ROM's FW_START handler answers every FW_START immediately EXCEPT the
+ one completing the RAM-type mask; on the completing one it starts the core
+ and the STARTED FIRMWARE sends the reply via the ROM download-event routine
+ ((seq, status); MT7996 measured: handler 0x00838c7a, event 0x0083891c —
+ w1700k fw_format.h, same generation). MT7927 has ONE RAM type (WM), so its
+ single FW_START IS the completing one: the vendor WM acks it (stock driver
+ works), but a custom WM image that never calls the event routine sees
+ "Message 00000002 (seq N) timeout" + "Failed to start WM firmware" and a
+ reset loop — even though the custom code IS running (wm0 heartbeat +
+ RDY=3 confirmed via rawbar BAR 0x0e00f0, fw0f/fw0g).
+ 
+ mt7922-sdr's proven pattern: send FW_START with wait_resp=false and let
+ the N9_RDY poll gate correctness (wm0 sets the RDY bits at entry, so the
+ poll passes). One-line change in mt76_connac_mcu_start_firmware.
+ 
+ Install: rebuild mt76-connac-lib.ko from the stable 7.3.10 tree (same
+ procedure as debugfs.c.patch), install under the DISTRO'S HYPHENATED name
+ (mt76-connac-lib.ko) + depmod -a, and unload the FULL module chain before
+ reloading (rmmod/modprobe -r mt7925e alone leaves mt792x_lib holding
+ mt76_connac_lib resident — modprobe reuses it and the patch never loads;
+ fw0f attempts 1+2). Backup the distro mt76-connac-lib.ko.xz first
+ (lab host: $HOME/mt7927-fire/distro-kbackup/).
+ 
+ Verified (fw0f, 2026-12-27): FW_START timeout gone, N9_RDY poll passes,
+ the wall moves to the first runtime command — MCU_UNI_CMD(CHIP_CONFIG)
+ NIC_CAPA ("Message 0002000e timeout"), which the vendor WM answers with
+ its own resources. Next: strategy B (tolerate/synthesize the post-load
+ commands) so run_firmware completes and wiphy + the win node come up
+ under wm0.
+---
+ a/mt76_connac_mcu.c
+ +++ b/mt76_connac_mcu.c
+@@ -17,4 +17,4 @@ int mt76_connac_mcu_start_firmware(struct mt76_dev *dev, u32 addr, u32 option)
+ 
+ 	return mt76_mcu_send_msg(dev, MCU_CMD(FW_START_REQ), &req,
+-				 sizeof(req), true);
++				 sizeof(req), false);
+ }

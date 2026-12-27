@@ -1,0 +1,11 @@
+[package]
+name = "mt7927-fwproto"
+version = "0.1.0"
+edition = "2021"
+description = "Host-side core for the MT7927/MT6639 open firmware: image format + host-MCU command codec"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+lto = true

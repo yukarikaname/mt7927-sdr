@@ -1,0 +1,54 @@
+# CI: runs the repo's own single-entry gate (scripts/lint.sh) — the same
+# check the pre-commit hook enforces locally.
+#
+# lint.sh covers:
+#   - rust fmt + clippy (-D warnings): pump-fw, firmware/proto (+ cargo
+#     test), firmware/wm0 (riscv32imac-unknown-none-elf)
+#   - python ruff check + format --check: tools/
+#
+# Action versions: latest majors as of 2026-12 (checkout v6, setup-python
+# v6, dtolnay/rust-toolchain rolling stable).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint (repo gate)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Rust toolchain (stable + riscv32imac)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imac-unknown-none-elf
+          components: rustfmt, clippy
+
+      - name: Python (for ruff)
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install ruff
+        run: python -m pip install --upgrade ruff
+
+      # pump-fw embeds src/ops.bin (include_bytes!), a generated build
+      # artifact (.gitignore: *.bin) — regenerate it from the committed
+      # op table so a fresh checkout compiles (CI failure 52086909482).
+      - name: Generate pump-fw ops blob
+        run: python3 tools/pump_ops.py --emit-blob --mode ret
+
+      - name: Run scripts/lint.sh
+        run: ./scripts/lint.sh

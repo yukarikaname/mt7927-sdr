@@ -1,0 +1,141 @@
+# Derived-from work: this patch modifies the MediaTek mt76 driver source
+# (linux 7.3.10 drivers/net/wireless/mediatek/mt76/mt7925/debugfs.c),
+# SPDX-License-Identifier: BSD-3-Clause-Clear, copyright MediaTek Inc.
+# and contributors — full text in LICENSES/BSD-3-Clause-Clear (this
+# directory). The target file keeps its own SPDX/copyright header in the
+# kernel tree (this patch does not touch it); the modification recorded
+# here is part of this project's MIT-licensed sources.
+--- build/k7310/linux-7.3.10/drivers/net/wireless/mediatek/mt76/mt7925/debugfs.c	2026-12-19 20:51:56
++++ build/mt7925e-win/mt76/mt7925/debugfs.c	2026-12-27 14:25:54
+@@ -3,6 +3,9 @@
+ 
+ #include "mt7925.h"
+ #include "mcu.h"
++
++#include <linux/seq_file.h>
++#include <linux/mutex.h>
+ 
+ static int
+ mt7925_reg_set(void *data, u64 val)
+@@ -285,13 +288,113 @@
+ }
+ 
+ DEFINE_DEBUGFS_ATTRIBUTE(fops_reset, NULL, mt7925_chip_reset, "%lld\n");
++
++/*
++ * SDR capture-window node (mt7927-sdr project). Read-only BAR0 window
++ * dump with the same strict allowlist as the old mt7927_rawbar sidecar
++ * module: the userspace IQ daemon no longer needs a separate kernel
++ * module — the driver itself carries the data (mt7922-sdr model).
++ * Writes only configure {start, count}; every word is re-checked
++ * against the allowlist on read. See docs/hardware.md for the window
++ * map (ICAP capture window 0x094000, status 0x095000, pool 0x070000).
++ */
++#define MT7925_WIN_MAX_WORDS 8192
++
++static DEFINE_MUTEX(mt7925_win_lock);
++static u32 mt7925_win_start;
++static u32 mt7925_win_count;
++static struct mt792x_dev *mt7925_win_dev;
++
++static bool mt7925_win_readable(u32 off)
++{
++	if (off >= 0x002000u && off <= 0x007fffu)	/* WFDMA registers */
++		return true;
++	if (off >= 0x0d4000u && off <= 0x0d7fffu)	/* WFDMA CSR block */
++		return true;
++	if (off == 0x021008u || off == 0x040000u || off == 0x040400u ||
++	    off == 0x0c1604u)
++		return true;				/* remap/sema/romcode */
++	if (off >= 0x070000u && off <= 0x07ffffu)	/* WF_UMAC_SYSRAM pool */
++		return true;
++	if (off >= 0x080000u && off <= 0x08ffffu)	/* WF_MCU_SYSRAM */
++		return true;
++	if (off >= 0x090000u && off <= 0x09ffffu)	/* SYSRAM_CFG/ICAP window */
++		return true;
++	if (off >= 0x0e0000u && off <= 0x0e0fffu)	/* CONN_INFRA */
++		return true;
++	return false;
++}
++
++static int mt7925_win_show(struct seq_file *m, void *v)
++{
++	struct mt792x_dev *dev = mt7925_win_dev;
++	void __iomem *bar0;
++
++	if (!dev)
++		return -ENXIO;
++	bar0 = dev->mt76.mmio.regs;
++	u32 i, off;
++
++	mutex_lock(&mt7925_win_lock);
++	for (i = 0; i < mt7925_win_count; i++) {
++		off = mt7925_win_start + i * 4;
++		if (off + 4 > 0x100000u)
++			break;
++		if (!mt7925_win_readable(off)) {
++			seq_printf(m, "0x%08x: REFUSED\n", off);
++			continue;
++		}
++		seq_printf(m, "0x%08x: 0x%08x\n", off, ioread32(bar0 + off));
++	}
++	mutex_unlock(&mt7925_win_lock);
++	return 0;
++}
+ 
++static int mt7925_win_open(struct inode *ino, struct file *f)
++{
++	return single_open(f, mt7925_win_show, NULL);
++}
++
++static ssize_t mt7925_win_write(struct file *f, const char __user *buf,
++				size_t len, loff_t *ppos)
++{
++	char kbuf[64];
++	u64 start, count;
++	ssize_t err;
++
++	err = simple_write_to_buffer(kbuf, sizeof(kbuf) - 1, ppos, buf, len);
++	if (err <= 0)
++		return err ?: -EINVAL;
++	kbuf[err] = '\0';
++	if (sscanf(kbuf, "%llx %llu", &start, &count) != 2)
++		return -EINVAL;
++	if (count == 0 || count > MT7925_WIN_MAX_WORDS)
++		return -EINVAL;
++	if (start > 0xfffffcu || !mt7925_win_readable((u32)start))
++		return -EPERM;
++	mutex_lock(&mt7925_win_lock);
++	mt7925_win_start = (u32)start;
++	mt7925_win_count = (u32)count;
++	mutex_unlock(&mt7925_win_lock);
++	return err;
++}
++
++static const struct file_operations mt7925_win_fops = {
++	.open		= mt7925_win_open,
++	.write		= mt7925_win_write,
++	.read		= seq_read,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++};
++
+ int mt7925_init_debugfs(struct mt792x_dev *dev)
+ {
+ 	struct dentry *dir;
+ 
+ 	dir = mt76_register_debugfs_fops(&dev->mphy, &fops_regval);
+ 
++	mt7925_win_dev = dev;
++
+ 	if (mt76_is_mmio(&dev->mt76))
+ 		debugfs_create_devm_seqfile(dev->mt76.dev, "xmit-queues",
+ 					    dir, mt792x_queues_read);
+@@ -312,6 +415,7 @@
+ 	debugfs_create_devm_seqfile(dev->mt76.dev, "runtime_pm_stats", dir,
+ 				    mt792x_pm_stats);
+ 	debugfs_create_file("deep-sleep", 0600, dir, dev, &fops_ds);
++	debugfs_create_file("win", 0600, dir, dev, &mt7925_win_fops);
+ 
+ 	return 0;
+ }

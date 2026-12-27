@@ -1,0 +1,180 @@
+# Roadmap and open problems
+
+The SDR data path works end-to-end (capture → patched-driver `win`
+node → UDP → SoapySDR → spectrum; the rawbar sidecar is retired): the
+pump captures, the host streams and decodes, and the pipeline is
+stable across WM recovery reloads. **Content caveat (measured,
+exp252–263):** on MT6639 the ICAP tap output is currently per-tap DC idle
+markers, not live RF IQ — see items 1/3 below. The remaining work falls
+into making it a real receiver, then building an open firmware for the
+whole WiFi MAC/PHY.
+
+## Near term — SDR quality
+
+1. **True sample rate — mechanics + relative duration measured; absolute
+   calibration BLOCKED.** The client declares 40 MSps: that matches the
+   w1700k reference law (sample clock = `40 MHz << (3-m)`; BW20 native
+   m=3 ⇒ 40 MSps/stream). exp266/267 (OP_PCOUNT relative clocks)
+   measured the capture duration vs RATE0 m on MT6639: **m-driven
+   two-level split keyed on MUX bit 17** — exp266 (m order 3,2,1,0):
+   spins (34,34,6,6); exp267 (m order swapped, 0,1,2,3): spins
+   (14,14,74,74) — the grouping follows m, NOT the window region/page.
+   {m2,m3} ≈ 5.3–5.7× the duration of {m0,m1}, ±1 spin reproducibility.
+   The MT7996 four-level hold law (8:4:2:1) does NOT reproduce: the
+   field semantics differ on MT6639 (encrypted-WM RE territory).
+   Absolute calibration additionally needs live RF (none reaches the
+   tap) and an on-chip clock (none reachable — exp264/265), so the
+   declaration stays reference-anchored:
+   - MODE=0x11 strobes and completes for every m (CR9 correct, regions
+     land), but the tap output is a per-tap I==Q DC idle constant
+     (SEL0 0x05→`0x08010801`, 0x14→`0x22042204`, 0x18→`0x3ff83ff8`)
+     even with the radio provably busy (power_save off + 400pps UDP
+     flood, 120k+ datagrams received during the fires).
+   - The MT7922-style modes stall: 0x13 and 0x80000013 ("dense ADC")
+     never write beats (exp259/260: CR9 stays at the previous region).
+     The exp258 "dense success" was vendor-WM window-blob contamination
+     (100% word overlap with the WM's own writes; the blob spectrum is
+     flat white noise, not band-limited RF).
+   - In-run timing measurement (capture duration ⇒ sample clock) needs
+     an on-chip time source, and none exists: 0x89020068 (MT7922 TIMER)
+     TRAPS on MT6639 (load access fault, exp264); the ROM has no
+     0x89020-page references; the PLAIN patch section references no
+     0x89-space address; a three-pass scan of the host-visible SYSRAM
+     windows found no tick counter; the four ROM-referenced 0x89 pages
+     are static config registers (exp265); 0x83/0x88 reads return 0.
+     exp268 closed the last safe priming knobs (CR10 bits 30/31 no
+     effect; CAPTRIG_CFG bit0 stalls) — see quirks "the safe priming-
+     knob battery is exhausted". Live RF at the tap requires the open
+     firmware; the relative m-law measurement stays as the calibrated
+     artifact available today.
+   - Relative measurement works though: OP_PCOUNT busy-wait counts are
+     stable to ±1 spin and the exp267 swap proves the effect is
+     **m-driven** (bit-17 split), not a window-page artifact. The
+     absolute rate stays reference-anchored (40 MSps for BW20/m=3); the
+     client declaration is defensible but uncalibrated on this chip.
+   Unblock path: the WM's own capture priming lives in the encrypted RAM
+   code (entropy 7.997; section 0 has zero DFE/route/ICAP references) —
+   reachable only via an open firmware (medium term) or a kernel/driver
+   change (nl80211 testmode is disabled: `CONFIG_NL80211_TESTMODE` not
+   set on the lab kernel).
+2. **Continuous streaming — pool route BLOCKED (measured); design done.**
+   Read-only pool probe (exp263-era, rawbar 0x070000–0x07ffff): the whole
+   64 KiB WF_UMAC_SYSRAM window is live WM data (lower half 144–201
+   nonzero words/1KiB structured; upper half from 0x077000 fully
+   high-entropy 256/256 unique) — **no all-zero offset exists for a
+   bounded ring test**; an ICAP0 pool ring would clobber WM state.
+   Ring-mode host reads alias while CR0.EN=1 (documented hazard). The
+   working path remains cyclic one-shot captures (entry-flow driven).
+   Real streaming needs the medium-term open firmware owning the pool +
+   WFDMA event export (mt7922-sdr architecture), or a driver patch.
+3. **Capture timing / strong signals — RULED OUT as the blocker.**
+   Timing was the suspect (captures landing in power-save idle / scan
+   hops). Measured negative: with power_save off and a sustained UDP
+   flood (radio continuously receiving), captures still emit only the
+   DC idle markers — the tap never sees the AC signal regardless of RF
+   activity. The blocker is the WM-gated tap feed (item 1), not trigger
+   alignment. The fixed capture script (pre/conn/final windows +
+   telemetry) and the multi-region harness are in place for when item 1
+   unblocks. Write-drop hazard documented (2–9% of words keep previous
+   window content; non-contiguous gaps rule out read races).
+4. **Tuning and gain — exploration BLOCKED; vendor-WM path documented.**
+   Host-driven register access is a dead end on this stack: 0x83/0x88
+   reads return 0 from the pump; vendor `regidx/regval` reads only the
+   MAC/WF-top `0x83000xxx` pages (2026-12-27 sweep — structured values,
+   read-only) while the RF/DFE/CSD pages (`0x8308xxxx+`) read 0;
+   nl80211 testmode is disabled in the lab kernel;
+   no MT6639 A-die/SPI bridge is documented (cf. MT7922's 0x7c004000);
+   the WM's RF priming is in the encrypted RAM code. What works: the
+   vendor WM owns channel/bandwidth/AGC — capture content follows the
+   association channel, and host-side retune = normal association
+   (nmcli/iw). Gain control is not exposed anywhere reachable. Revisit
+   with the open firmware (mt7922-sdr's sdr_rf.c is the template:
+   stock-state replay + synthesizer words + CSD gain blocks).
+5. **Wideband — mechanics verified; RATE0 semantics differ (item 1).**
+   The m=0..3 sweep machinery is proven (four disjoint regions, per-region
+   DFE writes, CR9 correct for every m), and OP_PCOUNT shows the rate
+   field measurably changes capture duration — but as a two-group split
+   (bit 17), not the reference's 1/2/4/8× hold ladder. The repeat law
+   cannot be applied on MT6639 until the field is understood, and
+   40/80/160 MHz need a BW-capable AP: the lab sees only one 2.4 GHz
+   20 MHz AP (XR1710G-2G, ch11). 5/6 GHz bands and 6 GHz regulatory
+   config remain untested for the same reason.
+
+## Reference comparison (mt7922-sdr, w1700k-sdr)
+
+What the two mature reference projects have, ranked by importance for
+this project, with our status:
+
+| Capability | mt7922-sdr | w1700k-sdr (MT7996) | mt7927-sdr (us) |
+|:--|:--|:--|:--|
+| Live IQ content | yes (40/80 MSps continuous) | yes (40–640 MSps, multi-instance) | **NO — per-tap DC idle markers** (WM-gated tap feed; items 1/3) |
+| Absolute rate calibration | yes (CR9 vs 1 MHz timer) | yes (CR9 vs timer; radio14/16 packing) | partial: OP_PCOUNT relative m-law (two-level, bit-17 split); absolute = reference-anchored |
+| Continuous streaming | yes (MCU DMA0 → host RX ring → /dev) | yes (pool ring + chunked UDP export, flow control) | **NO** — one-shot entry-driven captures (pool live, ring aliases, no DMA; item 2) |
+| Tuning | yes (2390–2500 MHz, A-die SPI bridge, VCO words, per-channel tables) | yes (PHY synth registers) | **NO** — channel follows association; no RF register access (item 4) |
+| Gain | yes (AGC or manual LNA/LPF/digital + undo log) | yes (CSD blocks + A-die clamp) | **NO** — vendor-WM AGC only (item 4) |
+| Wideband filter widths | yes (40/80/160 MHz analog + digital classes) | yes (u4BW 0–5, quad lanes) | mechanics only (m sweep); content blocked (item 5) |
+| Firmware independence | yes (own NDS32 SDR firmware replaces WM) | yes (TESTMODE WM + SPECTRUM UNI 0x30) | **NO** — pump injected into the encrypted vendor WM (medium term) |
+| Host data interface | /dev chardev + ioctl; Soapy w/ tune+gain+rate args | host BAR mappings + export datagrams | driver `win` debugfs node (mt7922-sdr model, rawbar retired) + iqd UDP + SoapyRX-only module |
+| Verification tooling | sdr_check.py (beacon detection proof) | check tooling + measured docs | sdr_check.py (capture health + stream check) + chain test (Goertzel) — added this session |
+| Coexistence with WiFi | no (SDR mode kills WiFi/BT) | no (testmode WM) | **YES** — hook runs beside the live vendor WM (unique strength) |
+| Safety/identity gating | die-ID + crystal-trim gate, undo log | n/a (own firmware) | no RF writes at all (pump only); vendor-hash verification after every fire |
+
+Everything in the NO rows traces to two root blockers: (1) the WM-gated
+DFE tap feed (priming lives in the encrypted RAM code — exp253–268
+battery negative on safe knobs), and (2) no host-side DMA/export path
+while the vendor WM owns the rings. Both dissolve with the open
+firmware below; until then the honest state is a mechanics-complete,
+content-blocked SDR path.
+
+## Medium term — firmware responder
+
+**This is also the rawbar-retirement path — DONE (interim step
+complete).** Host-side window access requires a kernel module on this
+lab kernel (all four zero-module userspace paths are blocked — tested,
+see quirks "Host and debug hazards"). The mt7922-sdr model is the
+target: the data rides the DRIVER, not a sidecar access module. The
+interim step is implemented, verified and installed on the lab host: the
+in-tree mt7925 (stable 7.3.10 source, Fedora kernel-devel tree) is
+patched with the rawbar allowlist as a `win` debugfs node
+(`kernel/mt7925e-win/`); `mt7927_rawbar` is retired and iqd
+auto-resolves the driver node. The open firmware remains the path to
+owning the DFE priming (fixing the DC-marker tap feed) and the DMA
+export.
+
+The host↔MCU protocol is documented in [protocol.md](protocol.md); the
+RAM image file format is decoded (protocol.md §6, golden-vector tested
+in `firmware/proto/`). The project lives in [`firmware/`](../firmware/)
+(design + milestones FW-0a..FW-4 in its README). **FW-0b is
+hardware-verified**: our own RISC-V code replaces the vendor WM and
+RUNS on the chip (heartbeat word ticks at host `0x095000`; the
+driver's N9_RDY poll passes) after the PDA compensating word was added
+to the region payload — the loader silently rejects PDA-failing
+regions. Next: FW-1 (wm0 answers the driver's post-load command
+sequence so wiphy registers). An open minimal responder image can boot
+under the stock driver:
+
+- Implement the command subset in protocol.md §6: power control, patch
+  semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,
+  FW_START override, chip config NIC_CAPA, WSYS fw-log tag.
+- Ship a plaintext RAM image (no encryption flag) so the ROM loads it
+  directly; omit CLC or provide our own.
+- Bring up enough MAC/PHY state for the driver to believe the device is
+  ready (wiphy/netdev registration, IFF_UP), reading/initialising the
+  vendor-required blocks from the open driver expectations.
+- MCU firmware language/toolchain: Rust `no_std` on
+  `riscv32imac-unknown-none-elf` (regular `cargo test` for protocol core);
+  inline asm available for Andes custom instructions if needed.
+- This is also the unblock path for items 1/2/4/5 above: an open
+  firmware owns the DFE priming, the pool and the DMA export directly.
+
+## Long term — full open MAC/PHY
+
+- PHY/RF bring-up: power/clock tree, A-die/RF calibration, DFE init.
+  Use behavioral specs from register differentials and the MT7922 work
+  as a template.
+- MAC: TX/RX paths, WFDMA rings, station/AP state machines, rate control,
+  encryption/offload (only what tests require).
+- Regulatory and power tables handled host-side via the open driver
+  regulatory database.
+- Test harness on one card: station/AP, WPA2/WPA3, monitor mode and
+  suspend/resume parity goals (compare with m

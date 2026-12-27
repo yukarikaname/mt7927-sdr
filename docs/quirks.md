@@ -1,0 +1,289 @@
+# Quirks, hazards and negative results
+
+## Lab machine behaviour
+
+- The lab WM recovers often: `Message 00020008/00020016 timeout` then
+  `Loading firmware patch` every ~45 s. A working session must survive
+  those recovery reloads. The diskless overlay (system-wide bind mount)
+  plus the gate's SYSRAM re-baselining do survive; a namespace-scoped
+  overlay vanishes and gets replaced by vendor firmware at the first
+  reload.
+- Status words are unreliable except the ones written AFTER the capture:
+  the 4 KiB capture's path-1 half (window words 1024–1535, single-chain
+  zeros) covers the status block (words 1024–1071 = MCU `0x415000+`), so
+  every capture zeroes words written before the trigger (magic, version,
+  OP_LOG readbacks), and an unknown actor adds churn on top. Trust only
+  post-capture/stub-written words: phase `w2`, op state `w3–w6`, CR9 `w7`,
+  gate words `w16–w23`, `G_LAST` `w46`, and window signatures. Sweep
+  state therefore lives in window scratch words 512/513, never in the
+  status block. An earlier "gate fired" verdict that relied on word 20
+  was a false negative caused by this.
+- Reads of the `0x83/0x88` register space (DFE, route, CAPTRIG) return 0
+  from the pump even though the writes take effect (exp254: `GRANT_B`
+  readback 0 after writing `0xff000000`, route demonstrably working).
+  OP_LOG readbacks of that space are meaningless; program those registers
+  with full writes only (the old DFE_MUX RMW chain ended with ACT0-only,
+  no tap select — the root cause of the ~94% mute captures, fixed by the
+  single full write `0x230014`). ICAP-space (`0x8002xxxx`) reads work at
+  end-of-run (CR9 poll/log) but read back garbage mid-sequence.
+- The WM sometimes settles at "connected (local only)" under heavy event
+  injection; association still drives dispatcher entries but full
+  connectivity may not complete. No association starvation was observed at
+  `CYC_PERIOD = 4096` with 6 kicks/240 s.
+
+## Gate and hook hazards
+
+- Entry-based gating needs the floor: `K_GATE = 10_000` fired the capture
+  ops during WM boot and killed init (`Message 0002002d` timeouts →
+  hardware init failed). `K_GATE = 50_000` boots clean. Boot init itself
+  emits a large dispatch burst (~40k), so the floor must stay above it.
+- Dispatch entry flow is traffic-dependent: association `nmcli
+  down/up` kicks drive tens of thousands of entries; scans also drive
+  entries but change channels (DFE mute); ping alone is entry-poor
+  (~33 entries/packet); idle is ~100 entries/s.
+- Branch offsets in the patch are PC-relative in bytes
+  (`(target_idx - branch_idx) * 4`). An early gated stub used the wrong
+  displacement and broke `PATCH_FINISH`; the builder selftest now decodes
+  every branch target.
+- The stub lives inside the rebuilt patch section 0 and is 56
+  instructions; the original unconditional `jal` can't reach ROM tail
+  `0x81077a` (1.06 MB > ±1 MB), so tail jumps use `auipc + jalr`.
+- Pump `.data` writes silently drop at runtime (only SYSRAM writes land —
+  status words and capture-window words alike). The gate state lives in
+  SYSRAM status words; the sweep state in window scratch words 512/513
+  (the status block is capture-clobbered, the window scratch is not).
+- The chip never acks `TARGET_ADDRESS_LEN_REQ` (`0x01`). Any section not
+  at `0x900000` / `0xe0002800` fails download. Everything custom rides in
+  section 0 at `0x900000`; the extended section-0 length (`0x138e0`) is
+  accepted at `PATCH_FINISH`.
+
+## Capture hazards
+
+- **Ring mode host-read alias.** With ICAP `CR0.EN` set (ring mode), host
+  window reads return frozen page-alias values; reads only work with
+  `EN = 0`. Continuous ring capture would need a different export path
+  (e.g. FW_EVT pool) — the working path is cyclic one-shot captures
+  (arm → trigger → disarm → host read).
+- One-shot captures (`CR3=0x3ff`) write beats 0–255 = window words
+  0–511 ONLY (CR9 ends `0x3fc` = 4 units/beat × 255 beats). Words
+  512–1023 are stale boot-time window contents (stable within a session,
+  different across boots) — an early decoder mistake treated them as live
+  IQ. The live half is ~90–98% per-tap **DC idle markers** (SEL0
+  0x05→`0x08010801`, 0x14→`0x22042204`, 0x18→`0x3ff83ff8`; I==Q, clean
+  words) — the full tap sweep (exp256/257) and RF-state experiments
+  (exp257: power_save off + 400pps UDP flood, 120k+ datagrams) prove the
+  tap never sees AC signal under MODE=0x11; capture timing is NOT the
+  blocker. The MT7922-style modes stall: 0x13 and 0x80000013 ("dense
+  ADC") never write beats (exp259/260: CR9 stays at the previous region).
+  The exp258 "dense-ADC live data" was **vendor-WM blob contamination**:
+  every w46 capture's region-2 clean words overlap 100% with a nearby WM
+  signature capture, and the WM blob spectrum is flat white noise (not
+  band-limited RF). The WM's priming lives in the encrypted RAM code
+  (entropy 7.997; the PLAIN patch section has zero DFE/route/ICAP/0x89
+  references), and nl80211 testmode is disabled in the lab kernel
+  (`CONFIG_NL80211_TESTMODE` not set) — roadmap items 1/3/5 blocked on
+  this until the open firmware.
+- **No on-chip time source found for in-run measurement.** The MT7922
+  TIMER (`0x89020068`, 1 MHz) **TRAPS on MT6639** — a load access fault
+  (exp264: five consecutive runs wrote their constants, trapped at the
+  XFER of `0x89020068`, `w2=0xFF`, halt; the WM recovered via the
+  driver's firmware reload each ~52 s). The MT6639 ROM contains no
+  0x89020-page references at all (LUI scan: pages 0x89010/18/40/41/50/72
+  only) and the PLAIN patch section references no 0x89-space address. A
+  three-pass read-only scan of the host-visible SYSRAM windows
+  (`0x080000–0x09ffff`, 32768 words, 3 s apart) found **no free-running
+  tick counter**. exp265 closed the last candidate set: the four
+  ROM-referenced 0x89 pages are static config registers
+  (0x89050100→`0x6fffd`, 0x89050200→`0x2901fd`, 0x89010080→`0`,
+  0x890100b0→`0x1e6060e`) and the XFER control slot returned the status
+  magic `0xDE7927A7` — the mailbox channel works, but no counter exists.
+- **The safe priming-knob battery is exhausted (exp253–268, all
+  negative).** Probed with full-write semantics: DFE MODE {0x11, 0x13,
+  0x80000011, 0x80000013}, SEL0 taps {0x05, 0x14, 0x18}, RATE0 m {0..3}
+  (and m-order swaps), BN clocks {bit25, 0x3840, 0x01b60000 combos},
+  CAPTRIG arm (RMW vs full 0x04090100), DFE_CTRL (FREEZE/PAIR_HOLD),
+  CR10=0x9c000000 (MT7922 "plain 32-bit word"; bits 30/31 undocumented
+  in the MT7996 ICAP reference — no effect), CAPTRIG_CFG=0x11 (bit0 on
+  top of SEL_CAPTURE=0x10 — STALLS the capture: CR9 ends 0xbfc = region
+  2's last beat, region 3 never written; CFG=0x10 is mandatory). Every
+  strobing configuration emits the per-tap DC idle constant even with
+  the radio provably busy. CR8 untouched per the exp233 lesson. The tap
+  feed opens only inside the WM's own (encrypted) capture path.
+- **OP_PCOUNT relative clocks work; the MT7996 rate law does not hold.**
+  exp266: busy-wait iteration counts after four 256-beat sub-captures
+  (m=3,2,1,0) measured `(34,34,6,6)` — stable to ±1 spin across 5 runs,
+  a TWO-LEVEL pattern (`{m3,m2}` vs `{m1,m0}`, ratio ~5.7–6.6), not the
+  reference law's 8:4:2:1. Region k also fixed the window page (r0/r1
+  page 0, r2/r3 page 2), so exp267 (timing2s, m order swapped)
+  discriminates m-driven vs region/page-driven. Absolute sample rate
+  remains unknown (no clock); the client's 40 MSps declaration stays
+  reference-anchored.
+- **Pump stores to the mailbox scratch DO land** (exp264: the three
+  probe constants `0xA0A0A0A0/A1A1A1A1/A2A2A2A2` appeared in
+  `0x0883c0..c8` on every run) — the mailbox is a working pump→host
+  channel, unlike the capture-window pages (dropped) and the status
+  block (capture-clobbered). But the slots hold live WM data between
+  runs, so a pump write can be overwritten; read them promptly.
+- **The whole 64 KiB pool window is live WM data.** Read-only probe of
+  rawbar `0x070000–0x07ffff` (exp263 era): lower half 144–201 nonzero
+  words/1KiB (structured), upper half from `0x077000` fully high-entropy
+  (256/256 unique per 1KiB) — no all-zero offset exists, so a bounded
+  ICAP0 pool ring test would clobber WM state. Pool-route streaming is
+  blocked while the vendor WM runs (roadmap item 2).
+- **ICAP write drops.** 2–9% of the capture's words randomly keep the
+  PREVIOUS window content (exp255: the non-mute words of one capture
+  exactly equal the prior capture's words at the same positions — bus
+  level drops, not a host-read race: the gaps are non-contiguous). A
+  saved window can therefore mix variants; treat per-word outliers with
+  suspicion and prefer majority statistics.
+- **MCU stores into the capture-window pages are dropped.** The pump can
+  write the status page (`0x415000+`) and the ICAP engine writes the
+  window, but direct MCU stores to window words (tested `0x414800/4`)
+  never land (exp255). No scratch state can live in the window; multi-
+  capture region position encodes the variant instead.
+- **The vendor WM writes its own window data** (dirty-spare-bit, non-IQ
+  words across 0–1023+) during association kicks (exp255: captures
+  detected with no pump completion). Window-signature change alone is
+  not proof of an ICAP capture; confirm with the status block (post-
+  capture words `w2/w7/w46`) or region content.
+- The sample-rate axis: RATE0 `m` (DFE_MUX bits 17:16) selects the
+  capture sample clock `40 MHz << (3-m)` (m=3 = BW20 native 40 MSps;
+  m<3 oversamples and holds each value 2/4/8×) — per the w1700k
+  reference. The client's 40 MSps declaration follows this law but is
+  **uncalibrated on MT6639** (no live signal to measure; roadmap item 1).
+- The capture path is RX-only and has no tuning or gain control: the
+  vendor WM chooses channel, bandwidth and AGC. Capture content follows
+  the channel the card is associated on.
+- Source words are 14-bit I/Q (`I[29:16]`, `Q[13:0]`, not sign-extended
+  in the word); early decoders that treated them as 16-bit or expected
+  sign extension saw wrong signs.
+
+## Host and debug hazards
+
+- **Zero-module userspace BAR0 access is fully blocked on this kernel
+  (all four paths tested).** (1) sysfs `resource0` mmap: EINVAL
+  (RO/SHARED, RO/PRIVATE; RW: EPERM on the O_RDONLY fd); (2) sysfs
+  `resource0` pread: EIO; (3) `/dev/mem` at BAR0 phys: EPERM —
+  `CONFIG_IO_STRICT_DEVMEM=y` (lockdown is `[none]`); (4) vendor
+  `regidx/regval`: SYSRAM (`0x004xxxxx` window/status) reads back 0
+  while a BAR0 read of the same addresses returns data — the WM's
+  REG_ACCESS view blocks SYSRAM (ICAP `0x8002xxxx` and CONN_INFRA
+  `0x7c087xxx` do work through it: CR0=`0x400`, CR2=`0x100000` reset
+  values). Consequence: host-side capture-window access REQUIRES a
+  kernel module; the rawbar sidecar is retired — the patched in-tree
+  mt7925 driver carries the data (`win` debugfs node,
+  kernel/mt7925e-win/, mt7922-sdr model), installed persistently on
+  the lab host. A PCIe WiFi device always has its driver module loaded;
+  "zero kernel modules" is not physically reachable.
+- **Module-install naming gotcha (lab host)**: the distro FILE is
+  hyphenated (`mt7925-common.ko.xz`) while the MODULE name is
+  underscored (`mt7925_common`); installing a replacement under the
+  underscore name leaves depmod resolving the old distro file. Install
+  under the distro's hyphenated name + `depmod -a`.
+- **debugfs `f->private_data` does not reach a seq_file `show` on this
+  kernel** (the first win-node implementation oopsed with
+  `m->private == NULL`). Use a file-static device pointer set at
+  registration (the rawbar-style global pattern) — kernel/mt7925e-win.
+- `regidx/regval` is MCU-mediated and does not give the host the WF
+  register view: reading `0x8002xxxx`, `0x009xxxxx`, `0x022xxxxx`,
+  `0xe00xxxxx` returns zero. Only CONN_INFRA-style blocks (e.g.
+  `0x7c087xxx`) work through it. (Correction, exp267 era: ICAP
+  `0x80023090/98` DO return real values — `0x400` idle / `0x100000`
+  reset; the earlier "all WF registers zero" note over-generalized.)
+- **`regidx` CAN read parts of the `0x83000xxx` WF/MAC-top page space**
+  (2026-12-27 sweep, 64-byte stride over `0x83000000..0x8300ffff` +
+  dense scans of hits): 12/256 sampled registers nonzero with
+  structured values (`0x83000000=0x54837577`, `0x83000108=0x00000f18`,
+  `0x83000150=0x0040f0fa`, `0x83000e1c`-page neighbor
+  `0x8300e01c=0x02004080`, ...), while `0x8308xxxx/0x8309xxxx`
+  (CSD/DFE/BN pages), `0x830a1004` (CAPTRIG_CFG), `0x830ad448`
+  (DFE_MUX) and `0x88009004/28` all read 0 through it. So the readable
+  surface is the MAC/WF-top pages only — the RF/synth and DFE pages
+  stay hidden; tuning/gain (roadmap item 4) remains blocked, but the
+  MAC-top page is now a host-visible observability surface (read-only;
+  no write path — host writes to `0x83` space are dropped).
+- Host writes to SYSRAM, MISC upper bits and WF registers are ignored.
+  The rawbar module exposes only an allowlist of writes and should be
+  treated as debug-only; a wrong register write can hang the deck.
+- The vendor ROM/OTP FWDL key is hardware-bound and not recoverable; do
+  not spend time looking for it in ROM/OTP (exhaustive scan + OTP
+  crack battery negative; bus_sec is runtime session crypto, not
+  download).
+- Early probe firmware images without a valid release metadata block made
+  the driver walk past the firmware buffer and oops at probe
+  (`offset + 16` release-info parse).
+- BT core recovery: no software-only recovery after a wedge; true power
+  removal only.
+
+- **The v110 "dead test slots" are not dead on MT6639.** The mailbox
+  scratch area (MCU `0x004083c0..df`, host `0x0883c0..dc`) holds stable
+  WM data (exp263: quasi-static non-zero words persisting across
+  minutes) — do not assume it is free scratch for pump→host channels.
+- **The K_GATE floor is entry-flow bound.** K_GATE=50_000 dispatch
+  entries: idle + kicks only ≈ 90 entries/s ⇒ ~9 min to the first
+  capture (exp263: delta stalled at ~23k in 300 s, pump never ran); a
+  ~400 pps UDP flood drives thousands/s ⇒ first capture in <1 min.
+  Fire scripts must drive real entry flow (flood/kicks/scans).
+
+- **FW_START is acked by the firmware, not the ROM (open-firmware
+  boot, fw0d/fw0e 2026-12-27).** The ROM's FW_START handler answers
+  every FW_START immediately EXCEPT the one that completes the
+  downloaded-vs-required RAM-type mask; on the completing one it starts
+  the core and the started firmware sends the reply via the ROM
+  download-event routine ((seq, status); MT7996 measured: handler
+  0x00838c7a, event routine 0x0083891c, mask u16 @ 0x0222b53e/40,
+  sequence u8 @ 0x0222b588 — w1700k fw_format.h, same generation).
+  MT7927 has one RAM type (WM), so its single FW_START IS the
+  completing one: the vendor WM acks it (which is why the stock driver
+  works), a custom image that never calls the event routine sees
+  "Message 00000002 (seq N) timeout" + "Failed to start WM firmware"
+  and a reset loop — even though the custom code IS running (wm0's
+  heartbeat ticks at host 0x095000 throughout). Observed corollary:
+  a PDA-invalid region acks FW_START instantly (fw0 attempt 1) while a
+  PDA-valid one does not — consistent with the ROM skipping the
+  start/handshake when no region was accepted (inferred; the mask
+  mechanics themselves are measured on MT7996).
+  kprobe timeline (fw0d): every other load command acks in <3 ms; only
+  FW_START (cid 0x02) never answers. Consequence: wm0 must call the
+  MT6639 event routine at entry (FW-1), or the driver must send
+  FW_START with wait_resp=false (mt7922-sdr's pattern).
+- **wait_resp=false unblocks the whole load sequence (fw0f
+  2026-12-27).** With the patched `mt76-connac-lib.ko` (FW_START
+  fire-and-forget) + wm0: load_ram passes, the N9_RDY poll PASSES
+  (wm0's direct `0x7c0600f0 |= 3` store lands from the WM core), and
+  the only remaining wall is the first runtime command —
+  `MCU_UNI_CMD(CHIP_CONFIG)` NIC_CAPA (`Message 0002000e timeout`),
+  which the vendor WM answers with its own resources. wm0 must learn
+  to receive/answer host commands (FW-1 v4).
+- **Module-reload gotcha (lab host).** `rmmod mt7925e` — and even
+  `modprobe -r mt7925e` — leave `mt792x_lib` holding
+  `mt76_connac_lib` resident; `modprobe mt7925e` then REUSES the
+  loaded module and a replaced `.ko` on disk never loads (cost two
+  fw0f attempts). Unload the full chain explicitly
+  (`mt7925e mt7925_common mt792x_lib mt76_connac_lib mt76`) and check
+  `/proc/modules` before reloading.
+- **The NIC_CAPA command never reaches the MCU_DMA0 rings
+  (fw0g/fw0i/fw0j).** Byte searches of the host-visible SYSRAM window
+  (mid-wait snapshots) and wm0-side dumps of the ULM2 ring area
+  (RX2/RX3 descriptor bases 0x0226ca00/cc80 + payload slots + ring
+  registers) show no NIC_CAPA frame and a frozen ring idx (0x27)
+  during the driver's 3 s wait — host-command delivery to the WM is
+  not via those rings. RDY register (BAR 0x0e00f0 = bus 0x7c0600f0)
+  reads 0x3 under wm0: the WM core's direct store to CONN_ON_MISC
+  lands. Also: NIC_POWER_CTRL at each load cycle re-inits the visible
+  SYSRAM window (diffs vs a running-WM baseline are ~97% noise).
+
+## Limitations (as shipped)
+
+- Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum
+  pipeline works end-to-end and the capture machine (strobe, CR9,
+  regions, disarm, host read) is verified for every DFE mode/tap/rate
+  probed. **Content**: on MT6639 the ICAP tap currently emits per-tap DC
+  idle markers, not live RF IQ (roadmap items 1/3/5 blocked on the
+  WM-gated tap feed); the spectrum view therefore shows the marker
+  floor. Capture rate is entry-flow driven (see the K_GATE note above).
+- No TX, no tuning API, no gain/window control, single client on UDP
+  port 52000, one card/lab machine tested.
+- The WiFi stack runs at reduced reliability ("local only") while the
+  hook is active; restore = `diskless_load.sh unload` + `modprobe` the
+  vendor image (vendor `.xz` hashes verified unchanged).

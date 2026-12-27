@@ -1,0 +1,139 @@
+# Hardware map and interfaces
+
+All addresses are MCU-side unless noted. Host-side BAR0 addresses are the
+MCU aperture offset from the PCIe BAR0 mapping used by `mt7927-rawbar`.
+
+## Apertures (host view)
+
+| Block | Host BAR0 | MCU side | Access |
+|:--|:--|:--|:--|
+| WFDMA registers | `0x002000+` | `0x54000000+` | host RW (driver) |
+| WF_MCU_SYSRAM window | `0x080000–0x08ffff` | `0x00400000` | host read; writes land nowhere |
+| WF_MCU_SYSRAM_CFG / ICAP window | `0x090000–0x09ffff` | `0x00410000`; ICAP window at `0x00414000–0x00416fff` | host read (rawbar) |
+| CONN_INFRA MISC | `0x0e0000–0x0e0fff` | `0x7c060000+` | MISC bit0 writable; upper bits ignored |
+| WFDMA MIRROR (CSR) | `0x0d4000+` | — | host RW (driver); ring bases/counters |
+| PCIe2AP remap / semaphore | `0x021008`, `0x040000`, `0x040400` | — | semaphore remap dance; rawbar RW allowlist |
+| ROM / patch / regions | — | `0x00800000–0x009fffff`, `0x02200000+`, `0xe0000000+` | MCU-only (download/execute) |
+
+SYSRAM writes from the host are silently dropped; the only host→MCU
+channels are the driver's WFDMA rings. PEER register access through the
+debugfs `regidx/regval` interface is MCU-mediated (the MCU reads its own
+memory view; `0x7c087000` OTP/eFuse and similar CONN_INFRA blocks work,
+WF registers such as `0x8002xxxx` read zero).
+
+## ICAP (capture block)
+
+Base `0x80023000`; register offsets identical to the MT7996 ICAP block
+(verified in reset state):
+
+| Register | Addr | Role / reset value |
+|:--|:--|:--|
+| CR0 | `0x80023090` | control; reset `0x400` (idle). Arm `0x401`, trigger `0x403`; bit1 busy; bit13 ring mode (`0x2000`, not usable, see quirks) |
+| CR2 ADDR0_START | `0x80023098` | capture window start (`0x100000` reset) |
+| CR3 ADDR0_END | `0x8002309c` | window end (`0x11fffc` reset); 4 KiB capture sets `[0, 0xffc]` |
+| CR5 | `0x800230a4` | stop cycle (`0x400`) |
+| CR8 | `0x800230b0` | band / AFE select; vendor value `0x0` |
+| CR9 | `0x800230b4` | write pointer / beat count (read-only) |
+| CR10 | `0x800230b8` | packers (`0xf0000` mask) |
+| CR12 PSE_END | `0x800230c0` | `0xa8027fff` reset |
+
+### Capture route and DFE mux
+
+| Block | Addr | Writes used |
+|:--|:--|:--|
+| capture route | `0x88009000` | GRANT_B `0x88009004 = 0xff000000`; OWNER `…0c`; WINDOW `…24`; WPATH `…28 = 0x400` |
+| DFE capture mux | `0x830ad440` | MODE `0x830ad440 = 0x11` (MT7996 domain-0) is the only mode that STROBES on MT6639 (beats land, CR9 correct for every RATE0 m) — but its tap output is a per-tap I==Q DC idle marker (SEL0 0x05→`0x08010801`, 0x14→`0x22042204`, 0x18→`0x3ff83ff8`), even with the radio provably busy (exp256/257). The MT7922-style modes STALL (no beats ever land): `0x13` and `0x80000013`/"dense ADC" (exp258–260; the exp258 "live data" was vendor-WM blob contamination, 100% word overlap with WM writes). `0x80000011` (bit31\|domain-0) strobes, same DC marker (exp261). MUX `0x830ad448 = 0x230014` ONE full write (SEL0=0x14 stock tap \| RATE0=3<<16 (BW20 native m=3) \| ACT0 bit21); MUX2 `…4c = 0`; CTRL `…60 = 0x2` (full write: clears FREEZE/PAIR_HOLD); LANE `…68 = 0x03020100`; C00 `0x830adc00`. **Reads of the `0x83/0x88` space return 0 from the pump while writes take effect (exp254: GRANT_B/LANE/MUX readbacks all 0) — never RMW these; a read-0 RMW clobbers the fields set before it** |
+| CAPTRIG | `0x830a1000` | arm = ONE full write `0x04090100` ([26]\|[19]\|[16]\|[8]; the MT7996 armed readback and the MT7922 SDR write — the old 3-RMW arm collapsed to `0x100` under read-0, fixed exp258); CFG `0x830a1004 = 0x10`; EVT `0x830a1008` |
+| WF_COMM | `0x830a3008` | capture-clear: retire bits 21/22 (`&= 0xff9fffff`) |
+| BN clocks | `0x83080004/8` | `BN_CLK0/1 |= 1<<25` (CAPTURE clock enable) |
+
+The vendor WM must be running: it powers and clocks the RX/ADC/DFE path.
+The pump only programs the capture mux, route and trigger; it does not
+touch the vendor power/RF bring-up.
+
+## Capture window layout
+
+16 KiB at MCU `0x00414000` = host `0x094000`; beat `b` (0..1023, 16 B
+each) occupies two 32-bit words (path 0, w0/w1) at window byte
+`(b>>9)*0x2000 + (b&511)*8`, and path 1 (w2/w3) at `+0x1000`. Pages:
+`0x0000..0x0fff` beats 0–511 low, `0x1000..0x1fff` beats 0–511 high,
+`0x2000..0x2fff` beats 512–1023 low, `0x3000..0x3fff` beats 512–1023
+high. Each sample word: `I = bits[29:16]`, `Q = bits[13:0]`, both
+signed 14-bit and **not** sign-extended in the hardware word (bits
+15:14 are zero).
+
+**4 KiB capture extent (measured, exp254):** `CR2=0, CR3=0x3ff` =
+beats 0–255 (CR9 ends at `0x3fc` = 4 units/beat × 255). Live data =
+window **words 0–511** (256 beats × 2 path-0 samples, in time order);
+words 512–1023 are NOT written (stale within a boot — vendor boot-time
+window contents, stable for the session); the path-1 half (words
+1024–1535) receives single-chain zeros, which is why the status block
+at words 1024–1071 does not survive a capture (see quirks). Window
+words 512/513 (`0x00414800/4`, host `0x094800/4`) double as pump sweep
+scratch: outside every capture-written range, stable across the session.
+
+## Status block (pump/hook observability)
+
+48 words at MCU `0x00415000` = host `0x095000` (host-readable while the
+WM runs). **Reliability (exp254):** the block sits inside the capture
+window's path-1 half, so every capture zeroes the words written before
+the trigger; only post-capture/stub-written words survive (phase `w2`,
+op state `w3–w6`, CR9 `w7`, gate words `w16–w23`, `G_LAST` `w46`).
+Treat `w0/w1` and `w24–w45` as unreliable; persistent state belongs in
+window scratch words 512/513 instead:
+
+| Word | Host addr | Meaning |
+|:--|:--|:--|
+| 0 | `0x095000` | magic `0xDE7927A7` once the pump has been entered |
+| 1 | `0x095004` | pump version (`1`) |
+| 2 | `0x095008` | phase: `0xEE` done / `0xFF` trapped / `0xDD` poll timeout / `0xBB` bad header / `0xF0`/`0xF1` stub phases |
+| 3 | `0x09500c` | op index (57 = all 58 ops) |
+| 4 | `0x095010` | current op code |
+| 5 | `0x095014` | current op address |
+| 6 | `0x095018` | current op argument |
+| 7 | `0x09501c` | CR9 snapshot (beats written; `0x3fc`) |
+| 16 | `0x095040` | stub entry counter (`runs`) |
+| 17 | `0x095044` | gate magic `0xC0DEB002` (baseline valid) |
+| 18 | `0x095048` | baseline `runs` |
+| 19 | `0x09504c` | DONE tag `0xC0DEB003` |
+| 20 | `0x095050` | marker word (`0x00B001B2`) |
+| 21 | `0x095054` | CR0 log / alive probe word |
+| 23 | `0x09505c` | dual alive-probe word |
+| 24–43 | `0x095060–` | OP_LOG (op 6) config readback |
+| 46 | `0x0950b8` | `G_LAST`: `runs` value at last completed capture (pump min-gap stamp) |
+
+A live session shows `gm17 = 0xC0DEB002`, `w0 = magic`, climbing delta;
+a dead/unloaded session shows frozen `runs`, missing magic, garbage `gm17`.
+An unidentified vendor actor occasionally zeroes words 0–20 and 21+, so
+verdicts use the terminal phase (`w2 = 0xEE`), `w0`, `G_LAST` and the
+window signature, not a single word.
+
+## Window-read debugfs interface (lab host)
+
+**Current (rawbar retired):** the patched in-tree mt7925 driver exposes
+a `win` node — `/sys/kernel/debug/ieee80211/phy<N>/mt76/win` (phy number
+shifts across reloads; glob it):
+
+- write `0x<addr> <count>` (count ≤ 8192) then read `0x<addr>: 0x<value>`
+  lines, every word re-checked against the rawbar allowlist; REFUSED
+  otherwise. Read-only — no write node (the SDR flow needs none).
+- Built from stable 7.3.10 + `kernel/mt7925e-win/debugfs.c.patch`,
+  installed persistently on the lab host (distro backups in
+  `$HOME/mt7927-fire/distro-kbackup/`).
+
+**Legacy sidecar (kept in tree for reference / write experiments):**
+`/sys/kernel/debug/mt7927_rawbar/` (`kernel/mt7927-rawbar/`): `rd`,
+`wr` (allowlisted mailbox/ring doorbells), `window`, `physcfg`, `dance`.
+The module is debug-only; not loaded in the normal SDR flow.
+
+## Negative results (do not retry)
+
+- Host `writel` to SYSRAM window, MISC upper bits, WF registers:
+  dropped/ignored.
+- `regidx/regval` MCU-mediated reads of `0x8002xxxx` (ICAP) / `0x009xxxxx`
+  / `0x022xxxxx` / `0xe00xxxxx`: all zero (restricted view).
+- Host-write gate flags for the pump: no host-writable SYSRAM path exists.
+- Writing ICAP CR8 "band 0" blindly: vendor value is already `0x0`; band
+  selection is the vendor WM's job.
+- MT7996-style wideband rate tables: 20 MHz proven; 40/80/160 MHz need
+  MT6639 rate/mux values (see roadmap).

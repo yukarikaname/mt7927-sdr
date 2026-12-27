@@ -1,0 +1,15 @@
+# Ruff configuration for tools/ — pinned explicitly so the lint gate is
+# reproducible across ruff versions (run via scripts/lint.sh).
+line-length = 88
+target-version = "py311"
+extend-exclude = ["research"]
+
+[lint]
+# Strict-but-cleaned-up set: pycore + the families this codebase already
+# passes (RUF/EXE/BLE/SIM/UP). Add rules here only together with the fixes.
+select = ["E4", "E7", "E9", "F", "RUF", "EXE", "BLE", "SIM", "UP"]
+
+[lint.per-file-ignores]
+# tools are scripts, not libraries: module-level imports after sys.path
+# manipulation are intentional (gen_boot_vectors imports its sibling parser).
+"tools/gen_boot_vectors.py" = ["E402"]

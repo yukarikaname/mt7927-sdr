@@ -1,0 +1,12 @@
+[package]
+name = "pump-fw"
+version = "0.1.0"
+edition = "2021"
+description = "MT6639 pump firmware: clean-room RISC-V ICAP capture op-table interpreter (runs beside the stock vendor WM; docs/architecture.md)"
+license = "MIT"
+authors = ["Yukari Kaname"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

@@ -1,0 +1,14 @@
+# Reference style for kernel/mt7927-rawbar (Linux kernel coding style).
+# The module is built on the deck against the kernel tree, which enforces
+# kernel style at review time; this file is for editors/IDEs locally.
+# (clang-format is not installed on the lab Mac by default — keep the
+# module's style manually consistent with the kernel tree's style.)
+BasedOnStyle: Linux
+Language: C
+ColumnLimit: 80
+IndentWidth: 8
+UseTab: ForIndentation
+BreakBeforeBraces: Linux
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+SortIncludes: false
