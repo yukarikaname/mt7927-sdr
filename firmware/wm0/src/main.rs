@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v17).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v23).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -42,6 +42,29 @@
 //! digital max +31) inside priming — the fw12 noise floor (std ~11
 //! counts) should scale visibly if the gain applies to the capture
 //! path. Single variable vs v16.
+//! v18 (fw14): 3-region gain bisection — k=0 baseline / k=1 +0x108
+//! digital max / k=2 restore, one offset per fire (fw13's four-offset
+//! battery produced dropouts; regions k=3+ would clobber the marker
+//! page, so each fire stays at k<=2). Per-region CR9 -> st[14..16].
+//! v19 (fw15): +0xc4 RXGAIN force two-sided test (k=1 min LNA=0/LPF=0,
+//! k=2 max LNA=4/LPF=9). fw14 established +0x108 (AGC_RFDGC) BLANKS the
+//! path and +0x108=0 restores; the fw12 noise floor is pegged at ~99.8%
+//! of 14-bit FS, so min-gain should un-peg it if the force path is live.
+//! v20 (fw16): +0xc4 mid-gradient FORCE_AB(1,2) / FORCE_AB(2,4) — fw15
+//! proved the force path live (max widened the capture) but FORCE_AB(0,0)
+//! blanks; mid values hunt the usable window (un-peg the ~99.8% FS floor).
+//! v21 (fw17): long settling (2^20 spins) after the force writes — fw16
+//! decoded the blank as a force-TRANSIENT (first capture after transition
+//! blanks at any value; the second sequence shows the force effect).
+//! v22 (fw18): CHAIN-0-ONLY force writes — fw17 killed the settling
+//! theory; 0x83010000 (mt7922's chain-1) is not a CSD base on MT6639
+//! (ROM dispatcher: 0x20000 spacing), so the chain-1 writes are the
+//! prime blanking suspect.
+//! v23 (fw19): +0xc4 force DURING PRIMING (fw13-style, +0xc4-only
+//! chain-0 AB(2,4)) + single capture — fw14-18 proved mid-stream force
+//! writes blank the next capture at any value/chain/settling, while
+//! fw13 (priming-time force) got data. Tests whether priming-time
+//! +0xc4-only is the usable gain state.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -186,6 +209,8 @@ const MB: u32 = 0x0040_83c0;
 ///   st[13] MAC-clock readback (v15/fw10: 0x820e3000 after the guarded
 ///          0x100 store — 0x100 = write+read work; 0 = reads gated or
 ///          the store missed; a trap instead parks in the mailbox record)
+///   st[14] CR9 of the single capture (v23/fw19: priming-time +0xc4
+///          force AB(2,4) chain-0; |0x40000000 = timeout)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -281,9 +306,20 @@ const MAC_CLK_RXONLY: u32 = 0x100;
 // path). 0x83 reads are gated (exp254) — verification is the capture
 // amplitude itself.
 const CSD0: u32 = 0x8300_0000;
+#[allow(dead_code)] // fw18: chain-1 suspect — kept for the fw19 comparison
 const CSD1: u32 = 0x8301_0000;
+#[allow(dead_code)] // fw15: +0xc4 analog-force test
 const CSD_FORCE_LNA: u32 = 3 | (4 << 8) | (9 << 12) | (4 << 16) | (9 << 20); // +0xc4
-const CSD_DIG_MAX: u32 = 31 << 24; // +0x108
+#[allow(dead_code)] // fw14: banked known-bad (+0x108 = AGC_RFDGC BLANKS)
+const CSD_DIG_MAX: u32 = 31 << 24; // +0x108 (fw14: BLANKS the path — avoid)
+#[allow(dead_code)] // fw16: +0x150 force-D test
+const CSD_FORCE_MIN: u32 = 3; // +0xc4: A_EN|B_EN, LNA=0 (UL), LPF=0 (fw15: BLANKS)
+/// +0xc4 RXGAIN force word, w1700k RXGAIN_FORCE_AB(lna, lpf): A_EN|B_EN +
+/// both chains' LNA [10:8]/[18:16] and LPF [15:12]/[23:20].
+const fn csd_force(lna: u32, lpf: u32) -> u32 {
+    3 | (lna << 8) | (lpf << 12) | (lna << 16) | (lpf << 20)
+}
+#[allow(dead_code)] // fw15: +0x150 force-D test
 const CSD_FORCE_D: u32 = 0x8000_0000 | (4 << 20); // +0x150
 
 static mut HB: u32 = 0;
@@ -335,6 +371,59 @@ unsafe extern "C" fn trap_handler() {
     ST.add(9).write_volatile((epc as u32) | 0x3000_0000);
     loop {
         core::arch::asm!("wfi", options(nostack));
+    }
+}
+
+/// One 256-beat sub-capture into window region k (words 1024k..1024k+511
+/// used): stock tap, RATE0 m=3, bounded busy poll. Returns (CR9, completed).
+unsafe fn sub_capture(k: u32) -> (u32, bool) {
+    wr(DFE_MUX, DFE_MUX_STOCK_BW20);
+    wr(ICAP_CR2, k << 10);
+    wr(ICAP_CR3, (k << 10) | 0x3ff);
+    for _ in 0..4096 {
+        core::hint::spin_loop(); // DFE rate/tap settling
+    }
+    wr(ICAP_CR0, ICAP_IDLE);
+    wr(ICAP_CR0, ICAP_ARM);
+    mb(0, STEP_TRIGGERED);
+    wr(ICAP_CR0, ICAP_TRIGGER);
+    let mut n = 0;
+    let mut ok = true;
+    while ICAP_CR0.read_volatile() & ICAP_CAPTURE_BUSY != 0 {
+        n += 1;
+        if n >= POLL_TIMEOUT {
+            ok = false;
+            break;
+        }
+    }
+    mb(0, if ok { STEP_POLL_OK } else { STEP_POLL_TO });
+    (ICAP_CR9.read_volatile(), ok)
+}
+
+/// CSD gain write on BOTH chains + settling delay (mt7922-sdr treats gain
+/// as PHY writes; the pump-era DFE settling was ~10 us).
+#[allow(dead_code)] // fw18: both-chain version kept for the fw19 comparison
+unsafe fn gain_write(off: u32, val: u32) {
+    for csd in [CSD0, CSD1] {
+        wr((csd + off) as *mut u32, val);
+    }
+    for _ in 0..4096 {
+        core::hint::spin_loop();
+    }
+}
+
+/// fw18 (v22): CHAIN-0-ONLY CSD write. The MT6639 ROM's CSD dispatcher
+/// (0x84403e) uses bases 0x83000000/0x83020000/0x83100000/0x83120000 —
+/// 0x20000 spacing — so the mt7922-style chain-1 block at +0x10000
+/// (0x83010000) is NOT a CSD base on MT6639: writes there hit unknown
+/// territory. fw14-17's invariant (first both-chain gain write blanks the
+/// next capture at ANY value and ANY settling; the second 0->force
+/// sequence shows the force effect) points at the chain-1 writes as the
+/// blanking cause. This helper isolates chain 0.
+unsafe fn gain_write0(off: u32, val: u32) {
+    wr((CSD0 + off) as *mut u32, val);
+    for _ in 0..4096 {
+        core::hint::spin_loop();
     }
 }
 
@@ -392,7 +481,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0011); // generation v12
+    stw(6, 0x2000_0017); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -440,48 +529,31 @@ pub unsafe extern "C" fn _start() -> ! {
     // post-disarm probe read back exactly 0x100). v15 wrote it after the
     // disarm — too late to feed the engine; here it precedes TRIGGER.
     wr(MAC_CLK0, MAC_CLK_RXONLY);
-    // fw13 (v17): manual gain on both CSD chains (mt7922-sdr order:
-    // +0x108, +0x150, +0xd0 clear, +0xc4 LAST). The A-die analog clamp
-    // (0x768) has no MT6639 bridge equivalent — skipped.
-    for csd in [CSD0, CSD1] {
-        wr((csd + 0x108) as *mut u32, CSD_DIG_MAX);
-        wr((csd + 0x150) as *mut u32, CSD_FORCE_D);
-        wr((csd + 0xd0) as *mut u32, 0);
-        wr((csd + 0xc4) as *mut u32, CSD_FORCE_LNA);
-    }
+    // fw19 (v23): +0xc4 RXGAIN force DURING PRIMING (fw13-style but
+    // +0xc4-ONLY chain-0, AB(2,4)). fw14-18's invariant: a mid-stream
+    // force write (after a capture ran) blanks the NEXT capture at any
+    // value/chain/settling — but fw13 (force in priming, before any
+    // capture) got 92% normal data. This tests whether priming-time
+    // +0xc4-only force gives a USABLE gain state in the single capture.
+    gain_write0(0xc4, csd_force(2, 4));
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
-    // --- capture k=0: stock tap, RATE0 m=3, 256 beats -> window words
-    // 0..511 (MCU 0x414000..0x4147ff = host 0x094000) ---
-    wr(DFE_MUX, DFE_MUX_STOCK_BW20);
-    wr(ICAP_CR2, 0);
-    wr(ICAP_CR3, 0x3ff);
-    for _ in 0..4096 {
-        core::hint::spin_loop(); // DFE rate/tap settling
-    }
-    wr(ICAP_CR0, ICAP_IDLE);
-    wr(ICAP_CR0, ICAP_ARM);
-    mb(0, STEP_TRIGGERED); // stamped BEFORE the trigger (trap suspect)
-    wr(ICAP_CR0, ICAP_TRIGGER);
-    // Bounded busy poll (CR0 bit1 clears when the capture completes).
-    let mut n = 0;
-    let mut ok = true;
-    while ICAP_CR0.read_volatile() & ICAP_CAPTURE_BUSY != 0 {
-        n += 1;
-        if n >= POLL_TIMEOUT {
-            ok = false;
-            break;
-        }
-    }
-    mb(0, if ok { STEP_POLL_OK } else { STEP_POLL_TO });
-    let cr9 = ICAP_CR9.read_volatile();
-    mb(1, cr9 | if ok { 0 } else { 0x4000_0000 });
-    stw(4, 0x1000_0005); // M5: capture k=0 done
+    // --- fw19 (v23): SINGLE capture with the priming-time force state.
+    // Expected outcomes: data with uniq << baseline (~443-511) => the
+    // force is active in the capture (coarse ~84 = quantized force
+    // effect) => priming-time +0xc4 gain is the usable control; data
+    // ~baseline => force had no capture-path effect; zero => even
+    // priming-time +0xc4-only blanks (fw13's data came from the other
+    // offsets).
+    let (cr9, ok) = sub_capture(0);
+    let c0 = cr9 | if ok { 0 } else { 0x4000_0000 };
+    mb(1, c0);
+    stw(14, c0);
+    stw(4, 0x1000_0005); // M5: capture done
     mb(0, STEP_CR9);
 
-    // Free-run test: CR9 again after a short delay. Movement = the
-    // engine keeps strobing after the capture (nobody bounded it).
+    // Free-run regression: CR9 movement after a delay (bounded era: none).
     for _ in 0..(1 << 16) {
         core::hint::spin_loop();
     }
@@ -541,12 +613,13 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0011);
+        stw(6, 0x2000_0017);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
         stw(12, 0xDE79_27AA);
         stw(13, mac_rd);
+        stw(14, c0);
         // Spin delay (~2^20 iterations) instead of `wfi`: with no
         // interrupt sources wired in FW-0 a wfi would park the core and
         // freeze the heartbeat, making liveness unobservable from the

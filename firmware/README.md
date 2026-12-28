@@ -391,6 +391,37 @@ reference-comparison table in `docs/roadmap.md`).
   (the hard one — no bridge; candidates: association-driven channels
   via FW-1, or synth-register RE).
 
+- **fw14–fw19 (2026-12-29): the CSD gain investigation — six fires,
+  robust invariants, control still UNRESOLVED.** The mt7922-sdr gain
+  template (+0xc4 RXGAIN force, +0x108 RFDGC, +0x150 RXGAIN_D, +0xd0
+  CAGC) on MT6639, with the 3-region layout (k≤2 keeps the marker page
+  safe; k=3 would land on it — the pump-era "status capture-clobbered"
+  mechanism):
+
+  | fire | k=1 (first gain write) | k=2 (0→force sequence) | notes |
+  |:--|:--|:--|:--|
+  | fw14 | +0x108 MAX → **BLANK** (512/512) | +0x108=0 → clean (uniq 427) | RFDGC "units not decoded"; 31 = blank |
+  | fw15 | +0xc4 AB(0,0) → **BLANK** | AB(4,9) → uniq 506 wide, 136/102 dropouts | LPF=9 widens |
+  | fw16 | AB(1,2) → **BLANK** | AB(2,4) → uniq 84 coarse, 0 dropouts | |
+  | fw17 | AB(2,4) + 2^20 settle → **BLANK** | AB(4,9) → uniq 88 coarse | settling theory DEAD |
+  | fw18 | chain-0-only AB(2,4) → **BLANK** | chain-0-only → uniq 84 coarse | chain-1 theory DEAD; k=0 baseline anomalous (191/203 dropouts) |
+  | fw19 | priming-time AB(2,4) chain-0, single capture → uniq 484, 10/2 dropouts | — | ≈ clean baseline |
+
+  **Invariants (robust across all six):** (1) the FIRST mid-stream CSD
+  write after baseline BLANKS the next capture (all-zero) at ANY value,
+  chain, and settling (8k or 2^20 spins) — mechanism unknown; (2) the
+  SECOND write sequence (0→force) yields coarse quantized data (uniq
+  84–88, zero dropouts) or wide+dropouty (LPF=9); (3) priming-time
+  force ≈ baseline (fw19 uniq 484 vs 440–444; fw13's 4-offset combo
+  added 42/20 dropouts); (4) clean baselines are clean (0/512 dropouts
+  in five fires — fw18's 191/203 was a boot anomaly, not "spontaneous
+  dropouts"). **No clean amplification demonstrated yet.** Remaining
+  leads: the w1700k AGC-table port (+0xdc, WR bit31 + IDX[21:16] +
+  VAL[15:0], vendor 2.4 GHz values 0x022197d4 stride 8, 50 entries —
+  the vendor's actual gain mechanism is AGC-table-driven), a re-prime
+  hypothesis for the mid-stream blank (CAPTRIG re-arm after the CSD
+  write?), and decoding the uniq-84 coarse state.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

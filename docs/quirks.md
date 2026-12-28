@@ -404,17 +404,29 @@
   Still true: check the mailbox CR9 stamp (slot 1, |0x40000000 =
   timeout) before trusting any fire's window content.
 
-- **CSD gain writes reach the capture path but the mt7922 template
-  needs MT6639 encoding refinement (fw13, 2026-12-29).** v17 added
-  mt7922-sdr's manual-gain sequence (both chains; +0x108/+0x150/+0xd0/
-  +0xc4) to priming: the capture data changed (writes land — the CSD
-  space 0x83000000+chain<<16 is live for wm0) but as **channel-specific
-  intermittent near-zero dropouts** (hi 42/512, lo 20/512 beats,
-  scattered; core noise floor otherwise unchanged, std 11.5→20.0), not
-  clean amplification. The mt7922 offsets likely differ — the ROM's CSD
-  field-insert service is at **0x830001ac**, and w1700k's MT7996 CSD map
-  is the closest reference. Test offsets one at a time before trusting
-  any gain value.
+- **CSD gain on MT6639: robust blanking invariants, control UNRESOLVED
+  (fw13–fw19, 2026-12-29, six fires).** The mt7922-sdr gain template
+  (+0xc4 RXGAIN force, +0x108 RFDGC, +0x150, +0xd0) reaches the capture
+  path (writes land; the CSD space is live for wm0) but:
+  1. **The FIRST mid-stream CSD write after baseline BLANKS the next
+     capture (all-zero) at ANY value, chain (0x83000000 or
+     +0x10000), and settling (8k or 2^20 spins)** — fw14–18, 5/5 fires.
+     Mechanism unknown (settling, chain-1, and value theories all dead).
+  2. The SECOND write sequence (0→force) yields coarse quantized data
+     (uniq 84–88, zero dropouts) or wide+dropouty (LPF=9: uniq 506,
+     136/102 dropouts).
+  3. +0x108 (AGC_RFDGC, "gain units not decoded" per w1700k) MAX =
+     blank; =0 restores clean baseline.
+  4. Priming-time force ≈ clean baseline (fw19 uniq 484 vs 440–444;
+     fw13's 4-offset combo added 42/20 dropouts).
+  5. Clean baselines are clean: 0/512 dropouts in five fires (fw18's
+     191/203 was a boot anomaly). Region k=3 would clobber the marker
+     page (word 3536) — multi-region fires stay at k≤2.
+  Remaining leads: w1700k's AGC-table port (+0xdc: WR bit31, IDX
+  [21:16], VAL[15:0]; vendor 2.4 GHz values 0x022197d4 stride 8, 50
+  entries — the vendor gain mechanism is AGC-table-driven), a CAPTRIG
+  re-prime hypothesis for the mid-stream blank, decoding the uniq-84
+  coarse state. Full table: firmware/README fw14–fw19.
 
 ## Limitations (as shipped)
 
