@@ -319,6 +319,29 @@ reference-comparison table in `docs/roadmap.md`).
   interrupt-context observation (FW-1), or accepting the free-run mode
   (1/5 odds) for snapshot captures with CR9 sanity checks.
 
+- **ROM API-table scan (2026-12-28, tools/rom_api_scan.py): the map of
+  on-chip services.** The MT6639 ROM's API table is a run of 997
+  pointer entries at 0x824fb8..0x825f48 (mirrored at +0x80000; the
+  FW_STATE setter/getter sit at 0x825368/0x82536c). A LUI scan of each
+  target's first 256 words flags **107 entries referencing the
+  functional spaces wm0 needs**:
+
+  | cluster | entries | target range | space | relevance |
+  |:--|:--|:--|:--|:--|
+  | BN_CLK0 | ~30 | 0x8423xx–0x843xxx | 0x83080 gates | clock-gating services — engine-determinism lead |
+  | MACCLK | ~30 | 0x829eae–0x82a076 (uniform 0x38 spacing) | 0x820e3 | the page that TRAPS wm0 stores (fw0v) — ROM accesses it somehow; may reveal the safe pattern |
+  | CSD | ~10 | 0x8433xx–0x843exx | 0x83000+ | gain blocks (mt7922-sdr's gain registers) |
+  | FLT0 | ~6 | 0x8434xx | 0x83081 | digital filter class (rate registers) |
+  | ICAP | 15 | 0x8329a4–0x832a78 | 0x80023 | 13 consecutive **return-0 stubs** (0x832a24–0x832a56 — disabled placeholders) + real dispatchers at 0x8329a4/0x832a58/0x832a78 |
+  | CONN6 | 2 | 0x837d1c/0x837d32 | 0x7c060 | FW_STATE setter/getter (known, in use) |
+
+  Service style: GP-relative bases (`addigp`) + helper `jalr` chains +
+  EXEC.IT codense — full per-service RE is slow; the map is the
+  deliverable. Next lead when the analog wall / engine determinism is
+  attacked: deep-RE the BN_CLK and CSD clusters (resolve the GP table +
+  EXEC.IT imm scrambling), and disassemble one MACCLK entry to learn
+  the 0x820e3 access pattern.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
