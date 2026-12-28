@@ -466,6 +466,22 @@ reference-comparison table in `docs/roadmap.md`).
   (expected: the k=3 capture range covers the marker page; the loop
   restored it — fw0y's mechanism working under 4-region load).
 
+  **cap_route.h cross-check (w1700k MT7996 route block, same IP family
+  as MT6639's 0x88009000):** the reference documents the window-landing
+  requirements — GRANT_B[31:24] (eight 2 KiB banks), OWNER +0x0c[5:3] =
+  the owning instance (nonzero stops ICAP0), WPATH +0x28[10] = ICAP0
+  write-enable, +0x28[0] = 0 (no pool), and WINDOW +0x24[25] = 1 for the
+  upper 8 KiB ("without it only beats 0..511 land"). wm0's priming sets
+  ALL of them correctly (GRANT_B=0xFF000000, OWNER rmw clears bits 3-5,
+  WPATH=0x400 with bit0 cleared, WINDOW |= 0x02000000). It also
+  **validates the fw0y grant-release fix verbatim**: "while a window
+  bank is granted, host reads of that bank return a frozen value and
+  host writes are dropped. Release the grant (and clear ICAP EN) before
+  reading." The bank/beat map (bank k holds beat word ((k>>1)&1)*2+(k&1)
+  of beats (k>>2)*512..+511) frames the odd-region blank: regions k=1/k=3
+  are banks 2,3 / 6,7 = beat words 2,3 — the investigation handle for
+  why bounded captures there land zero while free-run (fw0u) filled them.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
