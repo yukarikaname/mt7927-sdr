@@ -283,6 +283,27 @@ reference-comparison table in `docs/roadmap.md`).
      ring, live-IQ hunts) must treat a single fire's window content as
      unreliable without a generation stamp + CR9 sanity check.
 
+- **fw0x/fw0y (2026-12-28): the route grant gates ALL window stores —
+  and the fix.** fw0x (v12, living block moved back to the fw0s-proven
+  0x417740) STILL read stale stream residue at 0x097740 despite wm0
+  being provably alive (mailbox step=0x0B). v7's markers landed at the
+  same address because v7 never primed the route. Conclusion: **while
+  `ROUTE_GRANT_B` is held ("ICAP0 owns the window"), MCU stores to the
+  whole 16 KiB window drop — only the ICAP engine writes** (that is
+  exactly how captures land). fw0w's status-page failure was the same
+  mechanism, not a page quirk.
+
+  **v13 (fw0y-verified): release the grant (ROUTE_GRANT_B = 0) after
+  the disarm.** The window returns to normal SYSRAM: the living block
+  lands clean at 0x417740 (M1–M6, gen 0x2000000D, magic), **HB ticks
+  (0x55→0x6a over 3 s ≈ 21 passes — wm0 definitively alive)**, zero
+  traps, CR0=IDLE, and win-node reads keep working (grant-free =
+  fw0s-era behavior). The v13 diagnostic stack is now complete and
+  fire-proven: stride-8 mailbox one-shots + self-healing living block +
+  liveness heartbeat. fw0y also banked the engine's third consecutive
+  stall (CR9a=0 + poll timeout; window = random boot garbage) — 3
+  stalls vs 1 free-run across fw0v–fw0y.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

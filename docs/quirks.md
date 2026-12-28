@@ -366,23 +366,32 @@
   `0x0f` CONN_INFRA window and the HIF dance registers, all documented
   in the module header).
 
-- **The status page 0x00415000 DROPS wm0-context stores (fw0w,
-  2026-12-28).** wm0 v11 was provably alive (stride-8 mailbox
-  step=0x0B, static over 3 s) and rewrote its living block at
-  0x00415000 every ~140 ms pass — the host read stale stream residue at
-  0x095000 on both reads. exp255's "status page accepts stores" was
-  pump/vendor-WM context; under wm0 the page gating differs from
-  0x00417740 (fw0s-proven marker page). Living blocks under wm0 go to
-  **0x00417740**; one-shot diagnostics to the stride-8 mailbox slots.
-- **The capture engine is non-deterministic across boots (fw0w).**
-  fw0v (v10, same code path): busy cleared at CR9=11, then free-run to
-  ADDR0_END (CR9=1024). fw0w (v11): busy NEVER cleared (poll timeout),
-  CR9 stayed 0 — stuck without writing a beat; the window held frozen
-  residue from an earlier boot (power reset does not clear SYSRAM).
-  BN_CLK full write 0x02003840 did not stabilize it. Treat any fire's
-  window content as unreliable without a generation stamp + CR9
-  sanity check; CR8 reads 0 under wm0 (matches the documented vendor
-  value).
+- **The route grant gates ALL window stores (fw0w/fw0x/fw0y,
+  2026-12-28).** While `ROUTE_GRANT_B` is held ("route type 1: ICAP0
+  owns the window"), **MCU stores to the whole 16 KiB window drop** —
+  only the ICAP engine writes. Proven: wm0 v11/v12 (grant held) were
+  provably alive (mailbox step=0x0B, HB path executing) and rewrote
+  their living blocks every ~140 ms pass at BOTH candidate pages
+  (0x00415000 status page and 0x00417740 marker page) — the host read
+  stale residue at both. fw0s's v7 markers landed clean at 0x417740
+  because v7 never primed the route. **Fix (v13, fw0y-verified):
+  release the grant (ROUTE_GRANT_B = 0) after the disarm** — the window
+  returns to normal SYSRAM, MCU stores land (living block clean, HB
+  ticking 0x55→0x6a over 3 s), and win-node reads keep working
+  (grant-free = fw0s-era behavior). exp255's "status page accepts
+  stores" was pump context before its own route setup. Diagnostic
+  layout under wm0: one-shot diagnostics → stride-8 mailbox slots
+  (0x004083c0+8k); living block → 0x00417740 after grant release.
+- **The capture engine is non-deterministic across boots (fw0w/x/y).**
+  fw0v (v10): busy cleared at CR9=11, then free-run to ADDR0_END
+  (CR9=1024). fw0w/fw0x/fw0y (v11-v13, same capture code): busy NEVER
+  cleared (poll timeout), CR9 stayed 0 — stuck without writing a beat;
+  window content = boot-residue (stale stream constants or random
+  SYSRAM garbage — the reset's clearing behavior is itself
+  inconsistent). Three stalls vs one free-run; BN_CLK full write
+  0x02003840 did not stabilize it. Treat any fire's window content as
+  unreliable without a generation stamp + CR9 sanity check; CR8 reads
+  0 under wm0 (matches the documented vendor value).
 
 ## Limitations (as shipped)
 

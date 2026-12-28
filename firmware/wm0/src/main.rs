@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v12).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v13).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -11,9 +11,15 @@
 //! pump/vendor-WM context). Capture flow unchanged (priming + k=0
 //! capture + free-run test + early disarm). fw0w also banked: the
 //! capture engine is NON-DETERMINISTIC across boots (fw0v: free-run to
-//! ADDR0_END; fw0w: stuck busy, zero beats) — window content can be
-//! stale residue from an earlier boot (power reset does not clear
+//! ADDR0_END; fw0w/fw0x: stuck busy, zero beats) — window content can
+//! be stale residue from an earlier boot (power reset does not clear
 //! SYSRAM).
+//! v13 (fw0x follow-up): RELEASE ROUTE_GRANT_B after the disarm. While
+//! the grant is held ("ICAP0 owns the window") MCU stores to the window
+//! DROP — only the ICAP engine writes (fw0w/fw0x: wm0 alive, living
+//! block rewritten every pass, host still read stale residue; fw0s's v7
+//! markers landed clean with no route primed). Releasing returns the
+//! window to normal SYSRAM so the living block lands.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -330,7 +336,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_000C); // generation v12
+    stw(6, 0x2000_000D); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -426,6 +432,17 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(0, STEP_CR8);
     stw(5, 0x1000_0006); // M6: all stamps in
 
+    // fw0x: RELEASE the window grant. While ROUTE_GRANT_B is held
+    // ("route type 1: ICAP0 owns the window"), MCU stores to the window
+    // DROP — only the ICAP engine writes (fw0w/fw0x: wm0 provably alive,
+    // living block rewritten every pass, yet the host read stale stream
+    // residue at 0x097740 on both reads; fw0s's v7 markers landed clean
+    // at the same address with NO route ever primed). The engine is
+    // disarmed (CR0=IDLE), so releasing the grant only returns the
+    // window to normal SYSRAM: MCU stores land again and the win-node
+    // reads keep working (fw0s-era behavior, grant-free).
+    wr(ROUTE_GRANT_B, 0);
+
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
     // HB/magic) and re-reads CR9/CR0. After the disarm the engine is
@@ -442,7 +459,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_000C);
+        stw(6, 0x2000_000D);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
