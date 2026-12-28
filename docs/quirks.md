@@ -366,6 +366,24 @@
   `0x0f` CONN_INFRA window and the HIF dance registers, all documented
   in the module header).
 
+- **The status page 0x00415000 DROPS wm0-context stores (fw0w,
+  2026-12-28).** wm0 v11 was provably alive (stride-8 mailbox
+  step=0x0B, static over 3 s) and rewrote its living block at
+  0x00415000 every ~140 ms pass — the host read stale stream residue at
+  0x095000 on both reads. exp255's "status page accepts stores" was
+  pump/vendor-WM context; under wm0 the page gating differs from
+  0x00417740 (fw0s-proven marker page). Living blocks under wm0 go to
+  **0x00417740**; one-shot diagnostics to the stride-8 mailbox slots.
+- **The capture engine is non-deterministic across boots (fw0w).**
+  fw0v (v10, same code path): busy cleared at CR9=11, then free-run to
+  ADDR0_END (CR9=1024). fw0w (v11): busy NEVER cleared (poll timeout),
+  CR9 stayed 0 — stuck without writing a beat; the window held frozen
+  residue from an earlier boot (power reset does not clear SYSRAM).
+  BN_CLK full write 0x02003840 did not stabilize it. Treat any fire's
+  window content as unreliable without a generation stamp + CR9
+  sanity check; CR8 reads 0 under wm0 (matches the documented vendor
+  value).
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

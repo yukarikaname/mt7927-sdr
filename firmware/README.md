@@ -257,6 +257,32 @@ reference-comparison table in `docs/roadmap.md`).
   `0x155024/0x0120/0x130000` (R/W) — all documented in the module header
   and docs/hardware.md.
 
+- **fw0w (2026-12-28): wm0 v11 diagnostics validated — and two
+  surprises.** The stride-8 mailbox layout works exactly as designed:
+  step=`0x0B` (heartbeat loop reached), zero traps, disarm readback
+  `0x400` (IDLE), magic fresh, and **CR8 = 0** clean at last (the
+  band/AFE selection wm0 inherits — matching the documented vendor
+  value 0x0). Two findings:
+
+  1. **The status page (0x00415000) DROPS wm0-context stores.** wm0 was
+     provably alive (mailbox step=0x0B, static over 3 s) and rewrote the
+     living block every ~140 ms pass, yet the host read stale stream
+     residue at 0x095000 on both reads. exp255's "status page accepts
+     stores" was pump/vendor-WM context; under wm0 the page gating
+     differs from 0x00417740 (fw0s-proven: v7's markers landed clean
+     there). **v12 moves the living block back to 0x417740**
+     (fw0s-compatible layout: M1-M6 words 0-5, gen w6, HB w7, local
+     trap copies w8/9, per-pass CR9/CR0 w10/11, magic w12).
+  2. **The capture engine is NON-DETERMINISTIC across boots.** fw0v
+     (v10): busy cleared at CR9=11, engine then free-ran to ADDR0_END
+     (CR9=1024). fw0w (v11, same code path): busy NEVER cleared (poll
+     timeout), CR9 stayed 0 — the engine stuck without writing a beat,
+     and the window held frozen residue from an earlier boot (the power
+     reset does not clear SYSRAM). The BN_CLK full write did not make
+     it deterministic either way. Any capture-based work (FW-3 pool
+     ring, live-IQ hunts) must treat a single fire's window content as
+     unreliable without a generation stamp + CR9 sanity check.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
