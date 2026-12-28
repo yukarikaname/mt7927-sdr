@@ -306,6 +306,42 @@
   EINVAL (the default bind leaves the socket unusable for the unicast
   path) — bit us twice (first e2e, fw0o).
 
+- **First captures under open firmware (fw0t–fw0v, 2026-12-28).** The
+  pump-era capture sequence transcribed into wm0 (native RISC-V, no
+  vendor WM) LANDS: the window fills with I/Q-format words. Engine model:
+  TRIGGER = continuous IQ stream; the CAPTURE busy bit clears early/racy
+  (CR9 = 11 words observed); an undisarmed engine runs past ADDR0_END and
+  fills the whole 16 KiB window; **CR0 = IDLE disarms** (CR9 freezes,
+  window static). The pump-era boundedness was vendor-WM PHY state, not
+  the op sequence (BN_CLK full write 0x02003840 did not restore it). The
+  tap is still a DC idle constant (per-boot value, ≠ the vendor-WM-era
+  0x22042204) — live RF needs the analog side (FW-2c: A-die bridge).
+  Details: firmware/README.md fw0t–fw0v.
+- **0x820e3000 (MAC clocks) STORE TRAPS on MT6639.** wm0 v9 died there
+  (located by elimination in one fire: v10 dropped only that store and
+  ran the full sequence — mailbox step trace + trap record). Same class
+  as the 0x89020068 TIMER load trap: some 0x8x pages are unmapped for the
+  WM core. The mt7922-sdr receive-only MAC-clock op is unreachable from
+  wm0. Never store there; if the page is ever needed, probe it with the
+  trap handler installed.
+- **The mailbox dead slots (0x004083c0..df) are PAIR-ALIASED.** Five
+  independent proofs (fw0v): consecutive 32-bit stores land on the same
+  physical word — magic/gen, M1/M2, M3/M4, M5/M6 and CR8/HB pairs all
+  read back equal (last write wins at both addresses), through the clean
+  `readl(bar0+off)` window path. Corrects the exp264 "three constants
+  landed" note. Use stride-8 (0x0883c0 + 8k → distinct physical words,
+  8 slots) or another scratch for distinct stamps. The v110 responder
+  slots (0x088380..bf) are a separate question — not re-verified here.
+- **`.text.entry` placement is load-bearing (fw0t).** FW_START jumps to
+  the fixed override 0x0091c000; wm0 v8 let the compiler emit
+  priming/sub_capture above `_start` and the jump executed sub_capture
+  with garbage args (RDY=1, 5 reset cycles, random-SYSRAM markers).
+  `_start` now carries `#[link_section = ".text.entry"]` (wm0.ld orders
+  it first). Never rely on Rust emission order for the entry.
+- **Pool route entry point (FW-3).** rawbar allowlist: host 0x070000-
+  0x07ffff = MCU 0xe0400000 = "WF_UMAC_SYSRAM host window (64 KiB ICAP0
+  pool buffer)". The pool ring's host-side read path likely starts here.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

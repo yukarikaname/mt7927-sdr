@@ -154,9 +154,16 @@ to a client**. The wall map (fw0k–fw0s) and the discoveries are in
 `firmware/README.md`: MCU→WM command delivery = machine software
 interrupt (MSIP, masked in v7 — FW-1 = unmask + service), BAR≥0x98000
 unmapped, power reset does not clear the SYSRAM window, ROM-call
-clobber hazard. Next: FW-1 (wm0 services the SW-interrupt command
-path) then FW-2 (wm0 owns DFE priming → live IQ at the tap). An open
-minimal responder image can boot under the stock driver:
+clobber hazard. **FW-2a landed (fw0t–fw0v, 2026-12-28)**: wm0-native
+priming captures under open firmware — the pump sequence transcribed to
+native RISC-V fills the window with I/Q words; TRIGGER = continuous
+stream, CR0=IDLE disarms (frozen-snapshot capture works today); the tap
+is still a DC idle constant (0x820e3000 MAC-clock op traps from the WM
+core; mailbox dead slots pair-aliased — both banked in quirks). Next:
+FW-2c (A-die SPI bridge 0x7c004000 — does it exist on MT6639, and how
+do host/WM reach it: the live-RF wall) and FW-1 (wm0 services the
+SW-interrupt command path). An open minimal responder image can boot
+under the stock driver:
 
 - Implement the command subset in protocol.md §6: power control, patch
   semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,

@@ -186,6 +186,45 @@ reference-comparison table in `docs/roadmap.md`).
     skips set_eeprom. Vendor-flow compatible (fire-and-forget + the
     N9_RDY poll still gates correctness).
 
+- **fw0t–fw0v (2026-12-28): FW-2a — the first captures under OPEN
+  firmware.** The pump-era capture sequence (tools/pump_ops.py, exp252-268
+  proven) transcribed 1:1 into wm0 as native RISC-V, run WITHOUT the
+  vendor WM. Four fires, one lesson each:
+
+  | fire | image | result |
+  |:--|:--|:--|
+  | fw0t (v8) | ac613f2d | **failed to boot**: RDY=1, 5 reset cycles, markers = random SYSRAM. Cause: v8 defined priming/sub_capture above `_start`; the compiler emitted them first and `_start` landed at 0x91c062 — the FW_START override jump (0x91c000) executed sub_capture with garbage args. Fix: `#[link_section = ".text.entry"]` on `_start` (wm0.ld already orders `*(.text.entry)` first; pump-fw always did this via global_asm). |
+  | fw0t-rerun (v8 fixed) | f9713db7 | **wm0 boots; the captures LAND** — both window regions filled with 256 constant I/Q pairs (I≠Q, per-boot DC level; pump-era constant was 0x22042204). But the marker block + HB page were clobbered by ANOTHER constant-pair pattern, and wm0 never reached its heartbeat loop (no self-heal visible). |
+  | fw0u (v9) | b7964941 | full window map: **the WHOLE 16 KiB window (0x094000–0x097840) is constant I/Q pairs**, region-dependent DC levels, static over 3 s. v9's in-window self-healing markers never appeared → wm0 died between the captures and the loop; its trap record was clobbered like everything else. Prime suspect: the 0x820e3000 MAC-clock store (untested address). |
+  | fw0v (v10) | e458445a | markers/trap/stamps moved to the v110 responder mailbox (MCU 0x004083c0, OUTSIDE the window) + step trace + early disarm + BN_CLK full write + MAC-clock write DROPPED. Result: **wm0 v10 ALIVE** (step=0x0B=loop, HB ticking 0x55→0x6a over 3 s, zero traps — v9's death was the 0x820e3000 store, by elimination), **disarm works** (CR0=IDLE, CR9 frozen, window static), capture behavior characterized (below). |
+
+  **The capture engine model (fw0t–fw0v):**
+  - TRIGGER starts a CONTINUOUS IQ stream into the window — the busy
+    (CAPTURE) bit clears early and racy (observed at CR9 = 11 words), and
+    an undisarmed engine runs past ADDR0_END and fills the whole window
+    (v8/v9). The pump-era bounded captures were bounded by the VENDOR WM's
+    PHY state, not by the op sequence — the BN_CLK full write (0x02003840,
+    mt7922 gates + capture bit) did NOT restore boundedness.
+  - **CR0 = IDLE (EN=0) disarms**: CR9 freezes, the window goes static.
+    So the capture primitive under wm0 = trigger → wait → disarm → host
+    reads the frozen window (a frozen-snapshot capture works today;
+    trigger-without-disarm + host polling is a crude live stream — FW-3
+    territory: pool route 0x070000-0x07ffff = MCU 0xe0400000 "64 KiB
+    ICAP0 pool buffer", banked from the rawbar allowlist).
+  - The tap is STILL a DC idle constant under wm0 (different value from
+    the vendor-WM era — the analog state differs with no vendor WM, but
+    no time-varying signal either). The MT7922 receive-only MAC-clock op
+    (0x820e3000 |= 0x100) is UNREACHABLE from the WM core (store traps —
+    see quirks). Live RF at the tap remains the wall → FW-2c: the A-die
+    SPI bridge (mt7922-sdr: 0x7c004000, host-side band/tune/rate/gain) —
+    whether it exists on MT6639 and how the WM core (or host) reaches it
+    is the next RE question.
+
+  **Diagnostics that paid (keep for FW-1+):** the mailbox trap record +
+  step trace localized v9's death by elimination in ONE fire; the mailbox
+  dead slots are PAIR-ALIASED (see quirks) — stride-8 or a different
+  scratch for distinct stamps.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
