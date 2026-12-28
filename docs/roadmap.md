@@ -174,11 +174,12 @@ end). The ROM API table is mapped (tools/rom_api_scan.py: 107/997
 entries — BN_CLK/MACCLK/CSD/FLT0/ICAP clusters; the ROM RMWs BN_CLK0/1
 as "keep [31:24], set bit10" and does direct lw/sw on 0x820e3xxx).
 Remaining to signal: **tuning** (no bridge — association-driven channels
-via FW-1, or synth-register RE), **gain** (fw13–fw19: six fires, robust
-blanking invariants — first mid-stream CSD write blanks the next capture
-at any value/chain/settling; second sequence gives coarse/quantized
-states; priming-time force ≈ baseline; no clean amplification yet —
-leads: w1700k AGC-table port +0xdc with vendor values, CAPTRIG re-prime
+via FW-1, or synth-register RE), **gain** (fw13–fw19: six fires —
++0xc4 force in second-sequence position = **real attenuation** (noise
+std 24.9→2.1, ≈10×, mean unchanged, ×3 boots); first mid-stream write
+blanks the next capture (workaround: dummy write first); priming-time
+force ≈ no effect; amplification side unproven — leads: w1700k AGC-table
+port +0xdc with vendor values, LNA-up/LPF-down combos, CAPTRIG re-prime
 hypothesis; full table in firmware/README), **rate sweeps** (the bounded
 engine makes RATE0-m timing meaningful again). Next: FW-1 (wm0 services
 the SW-interrupt command path). An open minimal responder image can boot

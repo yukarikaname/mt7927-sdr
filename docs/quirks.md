@@ -414,7 +414,12 @@
      Mechanism unknown (settling, chain-1, and value theories all dead).
   2. The SECOND write sequence (0→force) yields coarse quantized data
      (uniq 84–88, zero dropouts) or wide+dropouty (LPF=9: uniq 506,
-     136/102 dropouts).
+     136/102 dropouts). **The uniq-84 coarse state = real ATTENUATION:
+     std 2.1–2.2 vs baseline 11.5–31.7 (≈10× smaller) at an unchanged
+     mean (mu ≈16345) — the noise-floor AC shrinks 10×, reproduced
+     across three boots (fw16/17/18 k=2). +0xc4 force in second-sequence
+     position = usable amplitude control (attenuation side); the blank
+     has a workaround (dummy write first).**
   3. +0x108 (AGC_RFDGC, "gain units not decoded" per w1700k) MAX =
      blank; =0 restores clean baseline.
   4. Priming-time force ≈ clean baseline (fw19 uniq 484 vs 440–444;

@@ -414,13 +414,24 @@ reference-comparison table in `docs/roadmap.md`).
   84–88, zero dropouts) or wide+dropouty (LPF=9); (3) priming-time
   force ≈ baseline (fw19 uniq 484 vs 440–444; fw13's 4-offset combo
   added 42/20 dropouts); (4) clean baselines are clean (0/512 dropouts
-  in five fires — fw18's 191/203 was a boot anomaly, not "spontaneous
-  dropouts"). **No clean amplification demonstrated yet.** Remaining
-  leads: the w1700k AGC-table port (+0xdc, WR bit31 + IDX[21:16] +
-  VAL[15:0], vendor 2.4 GHz values 0x022197d4 stride 8, 50 entries —
-  the vendor's actual gain mechanism is AGC-table-driven), a re-prime
-  hypothesis for the mid-stream blank (CAPTRIG re-arm after the CSD
-  write?), and decoding the uniq-84 coarse state.
+  in five fires — fw18's 191/203 was a boot anomaly: that capture was
+  full-range wide, std 7797 vs the normal ~11–31, boot-specific).
+
+  **The uniq-84 "coarse" state IS gain attenuation (post-hoc analysis):**
+  the k=2 second-sequence captures carry **std 2.1–2.2 vs baseline
+  11.5–31.7 (≈10× smaller) at an UNCHANGED mean (mu 16332–16352 vs
+  16343–16345)** — the noise-floor AC amplitude shrinks 10× while the
+  DC pedestal stays. Three independent boots reproduce it (fw16/17/18
+  k=2). So **+0xc4 force in second-sequence position = real amplitude
+  control (attenuation side)**; the blank invariant has a workaround
+  (dummy write first). Amplification (the other side) is unproven, and
+  the position dependence (priming-time force ≈ no effect) is
+  unexplained. Remaining leads: the w1700k AGC-table port (+0xdc, WR
+  bit31 + IDX[21:16] + VAL[15:0], vendor 2.4 GHz values 0x022197d4
+  stride 8, 50 entries — the vendor's actual gain mechanism is
+  AGC-table-driven), a re-prime hypothesis for the mid-stream blank
+  (CAPTRIG re-arm after the CSD write?), and the amplification side
+  (LNA up + LPF down combos, AGC table).
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
