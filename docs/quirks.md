@@ -408,10 +408,16 @@
   (fw13–fw19, 2026-12-29, six fires).** The mt7922-sdr gain template
   (+0xc4 RXGAIN force, +0x108 RFDGC, +0x150, +0xd0) reaches the capture
   path (writes land; the CSD space is live for wm0) but:
-  1. **The FIRST mid-stream CSD write after baseline BLANKS the next
-     capture (all-zero) at ANY value, chain (0x83000000 or
-     +0x10000), and settling (8k or 2^20 spins)** — fw14–18, 5/5 fires.
-     Mechanism unknown (settling, chain-1, and value theories all dead).
+  1. **REFRAMED by fw20: the "first mid-stream CSD write blanks the
+     next capture" was ODD-REGION blanking, not CSD.** fw20 (four
+     bounded captures, NO CSD writes) reproduced the all-zero k=1 and
+     k=3 captures — the blank follows the REGION POSITION (odd k:
+     window 0x415000/0x417000), not the CSD write. fw14–18's k=1
+     "CSD blank" was an odd-region capture that happened to follow a
+     CSD write. **Even regions (k=0, k=2) carry data in every fire** —
+     multi-region work must use even regions until the odd-region
+     mechanism (route mapping? engine addressing?) is found. The
+     settling/chain/value theories were all chasing the wrong variable.
   2. The SECOND write sequence (0→force) yields coarse quantized data
      (uniq 84–88, zero dropouts) or wide+dropouty (LPF=9: uniq 506,
      136/102 dropouts). **The uniq-84 coarse state = real ATTENUATION:

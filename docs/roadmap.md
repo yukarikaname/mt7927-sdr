@@ -174,16 +174,20 @@ end). The ROM API table is mapped (tools/rom_api_scan.py: 107/997
 entries — BN_CLK/MACCLK/CSD/FLT0/ICAP clusters; the ROM RMWs BN_CLK0/1
 as "keep [31:24], set bit10" and does direct lw/sw on 0x820e3xxx).
 Remaining to signal: **tuning** (no bridge — association-driven channels
-via FW-1, or synth-register RE), **gain** (fw13–fw19: six fires —
-+0xc4 force in second-sequence position = **real attenuation** (noise
-std 24.9→2.1, ≈10×, mean unchanged, ×3 boots); first mid-stream write
-blanks the next capture (workaround: dummy write first); priming-time
-force ≈ no effect; amplification side unproven — leads: w1700k AGC-table
-port +0xdc with vendor values, LNA-up/LPF-down combos, CAPTRIG re-prime
-hypothesis; full table in firmware/README), **rate sweeps** (the bounded
-engine makes RATE0-m timing meaningful again). Next: FW-1 (wm0 services
-the SW-interrupt command path). An open minimal responder image can boot
-under the stock driver:
+via FW-1, or synth-register RE), **gain** (fw13–fw20: +0xc4 force in
+mid-stream EVEN-region position = **real attenuation** (noise std
+24.9→2.1, ≈10×, mean unchanged, ×3 boots); the "first mid-stream write
+blanks" invariant was REFAMED by fw20 as ODD-REGION blanking (k=1/k=3
+all-zero with no CSD writes — even regions k=0/k=2 carry data in every
+fire; multi-region work uses even regions only); priming-time force ≈
+no effect; amplification side unproven — leads: w1700k AGC-table port
++0xdc with vendor values, LNA-up/LPF-down combos), **rate law DONE
+(fw20)**: poll-spin timing over m=3,2,1,0 gives 78:38:20:10 ≈ **8:4:2:1
+— the MT7996 four-level law reproduces exactly** (the pump-era
+two-level split was an OP_PCOUNT artifact); the 40-MSps-at-m=3
+declaration is ratio-backed (absolute calibration still needs an
+on-chip clock). Next: FW-1 (wm0 services the SW-interrupt command
+path). An open minimal responder image can boot under the stock driver:
 
 - Implement the command subset in protocol.md §6: power control, patch
   semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,

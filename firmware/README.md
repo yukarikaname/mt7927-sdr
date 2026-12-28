@@ -433,6 +433,39 @@ reference-comparison table in `docs/roadmap.md`).
   (CAPTRIG re-arm after the CSD write?), and the amplification side
   (LNA up + LPF down combos, AGC table).
 
+- **fw20 (2026-12-29): the RATE0 rate law is 8:4:2:1 — and the
+  "CSD blanking" was ODD-REGION blanking all along.** v24 ran four
+  bounded captures (regions k=0..3) at RATE0 m=3,2,1,0 with
+  poll-spin-count timing (the bounded engine makes the poll duration a
+  real capture-duration measure):
+
+  | m | rate (ref law) | poll spins | ratio |
+  |:--|:--|:--|:--|
+  | 3 | 40 MSps | 78 | 8 |
+  | 2 | 80 MSps | 38 | 4 |
+  | 1 | 160 MSps | 20 | 2 |
+  | 0 | 320 MSps | 10 | 1 |
+
+  **78:38:20:10 ≈ 8:4:2:1 — the MT7996 four-level law reproduces
+  exactly**; the pump-era exp266/267 "two-level split ({m3,m2}~34 vs
+  {m1,m0}~6)" was an OP_PCOUNT coarse-count artifact. The client's
+  40-MSps-at-m=3 declaration is now ratio-backed (absolute calibration
+  still needs an on-chip clock — none reachable).
+
+  **The odd-region blanking invariant (reframes fw14–fw19):** k=1 and
+  k=3 captures (window 0x415000 / 0x417000) came back ALL-ZERO — and
+  fw20 had NO CSD writes, so the blank is region-position-dependent,
+  not CSD-dependent. Re-reading fw14–18: their k=1 "first CSD write
+  blanks" was an ODD-REGION capture that happened to follow a CSD
+  write — the CSD was coincidental. Even regions (k=0, k=2) carry data
+  in every fire (fw12/14–20). So multi-region work must use EVEN
+  regions only until the odd-region mechanism (route mapping? engine
+  addressing?) is found. fw20's k=2 (m=1) data is coarse (uniq 120 vs
+  k=0/m=3's 445) — rate-dependent coarseness, secondary. The k=3
+  dump's 16 nonzero words = the self-healed living block at 0x097740
+  (expected: the k=3 capture range covers the marker page; the loop
+  restored it — fw0y's mechanism working under 4-region load).
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
