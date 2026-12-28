@@ -225,6 +225,38 @@ reference-comparison table in `docs/roadmap.md`).
   dead slots are PAIR-ALIASED (see quirks) — stride-8 or a different
   scratch for distinct stamps.
 
+- **fw2c probes (2026-12-28): the host-side register map, closed out.**
+  Three read-only probes (no fires) against the restored vendor state,
+  using the driver's own `default_fixed_map` (mt7925/pci.c) as the
+  authority:
+
+  | probe | question | result |
+  |:--|:--|:--|
+  | probe_fw2c | does the mt7922-sdr A-die SPI bridge (dev `0x7c004000` = host `0x0f4000`) exist? | **NO** — status/die-ID/crystal all zero (radio idle) |
+  | probe_bridge_passive | ...or is the A-die just power-gated at idle? | **NO** — dead zero under radio load + ping traffic, 8 samples |
+  | probe_l2 / l2b | can the host reach `0x83xxxxxx` DFE via the HIF L2 remap dance? | **NO** — L1 ctrl writes do not stick (readback 0), the `0x130000` window is fixed-function (identical pattern for every target) |
+
+  **The win:** ICAP is directly host-readable through the fixed map —
+  CR0 at host `0x0b3090` reads `0x400`, the documented reset value. The
+  whole `0x80020000` page (WF_TOP_MISC_OFF) is host-visible; the capture
+  engine's control registers no longer need MCU mediation.
+
+  **The closure:** `0x83xxxxxx` DFE/PHY + `0x88xxxxxx` route space are
+  host-blind by every known path (not fixed-mapped; regidx/regval reads
+  0 for `0x8308xxxx+`; HIF L2 dead; WM-context reads 0 while WM writes
+  work). **wm0-owned priming is not a design choice — it is the only
+  path**, and fw0t–fw0v prove it works. Live RF at the tap stays blocked
+  on the analog side: with no bridge and no host-visible RF registers,
+  tune/gain/feed live only inside the vendor WM's encrypted code (or an
+  as-yet-unfound aperture). ROM API-table RE (the `0x825368` family) is
+  the remaining lead for an on-chip RF service.
+
+  rawbar grew accordingly (kernel/mt7927-rawbar): fixed-map windows
+  `0x0b/0x0c/0x0f` + CR_REMAP `0x000000` (read), the bridge range
+  `0x0f4000-0x0f405f` (narrow write) and the HIF dance registers
+  `0x155024/0x0120/0x130000` (R/W) — all documented in the module header
+  and docs/hardware.md.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

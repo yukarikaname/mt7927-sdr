@@ -40,7 +40,18 @@
  *   0x0e0000-0x0e0fff  CONN_INFRA window (fixed_map; MT_CONN_ON_MISC =
  *                      0x0e00f0, dev 0x7c0600f0 — the FW-state register the
  *                      driver polls: [0]=FW_PWR_ON, [1]=FW_N9_RDY, ready =
- *                      0x3. Read-only except via the narrow `misc` file.)
+ *                      0x3. Read-only except via the narrow `misc` file.
+ *   0x0b0000-0x0cffff  WF_TOP_MISC_OFF/ON (fixed_map 0x80020000/0x81020000;
+ *                      the ICAP block 0x80023000+ = host 0x0b3000+). Read-only.
+ *   0x0f0000-0x0fffff  CONN_INFRA (fixed_map 0x7c000000; includes the A-die
+ *                      SPI bridge 0x7c004000 = host 0x0f4000). Read-only
+ *                      except the narrow bridge range 0x0f4000-0x0f405f via
+ *                      `wr` (cmd/data writes launch transfers).
+ *   0x000000-0x000fff  WF_MCU_BUS_CR_REMAP (fixed_map 0x830c0000). Read-only.
+ *   0x155024 / 0x0120 / 0x130000-0x130fff
+ *                      HIF remap dance (mt7925 pci.c): L1 ctrl / L2 target /
+ *                      remap window — host access to non-fixed-map space
+ *                      (0x83xxxxxx DFE, 0x88xxxxxx route). R/W via `wr`.)
  *
  * debugfs interface (/sys/kernel/debug/mt7927_rawbar/):
  *   rd      write "0x<addr>" then read -> "0x<value>"
@@ -132,6 +143,38 @@
                                      * = 0x0e00f0 — FW state bits PWR_ON/N9_RDY,
                                      * driver-polled, proven routed) */
 #define WIN_CONN_INFRA_HI 0x0e0fffu
+/* FW-2c (mt7925/pci.c default_fixed_map, driver-authoritative):
+ *   { 0x80020000, 0x0b0000, 0x10000 } WF_TOP_MISC_OFF — the ICAP block
+ *     0x80023000+ = host 0x0b3000+ (CR0 0x0b3090, CR9 0x0b30b4): direct
+ *     host access to the capture engine, no MCU mediation.
+ *   { 0x81020000, 0x0c0000, 0x10000 } WF_TOP_MISC_ON.
+ *   { 0x7c000000, 0x0f0000, 0x10000 } CONN_INFRA — includes the A-die
+ *     SPI bridge 0x7c004000 = host 0x0f4000 (mt7922-sdr SDR_RF_BRIDGE:
+ *     +0x00 status, +0x10/+0x14/+0x18 A-die cmd/data/result, +0x50/54/58
+ *     TOP port 5; bit12 of cmd = read; writing data launches). Read-only
+ *     windows for now; the bridge gets a narrow write allowlist (its cmd
+ *     and data registers must be written to issue reads). */
+#define WIN_WFTOP_LO 0x0b0000u
+#define WIN_WFTOP_HI 0x0cffffu
+#define WIN_CONN_INFRA2_LO 0x0f0000u
+#define WIN_CONN_INFRA2_HI 0x0fffffu
+#define WIN_BRIDGE_LO 0x0f4000u
+#define WIN_BRIDGE_HI 0x0f405fu
+/* HIF remap (mt7925/regs.h + pci.c mt7925_reg_map_l1/l2): the driver's
+ * dance for addresses outside default_fixed_map — 0x83xxxxxx DFE/PHY and
+ * 0x88xxxxxx route space included. L1 ctrl 0x155024: [31:16] = base
+ * selector (0x1850 = L2 mode), [15:0] = offset; L2 addr reg 0x0120 holds
+ * the full target; the remap window is 0x130000 (target at offset 0 —
+ * the driver returns the base flat). R/W: the dance writes all three. */
+#define REG_HIF_L1 0x155024u
+#define REG_HIF_L2 0x0120u
+#define WIN_HIF_LO 0x130000u
+#define WIN_HIF_HI 0x130fffu
+/* fixed_map { 0x830c0000, 0x000000, 0x1000 }: host view of
+ * WF_MCU_BUS_CR_REMAP — a fixed-mapped 0x83-page cross-check for the L2
+ * dance. Read-only. */
+#define WIN_CR_REMAP_LO 0x000000u
+#define WIN_CR_REMAP_HI 0x000fffu
 
 /* Ring-surgery doorbell blocks (docs/hardware.md): the two
  * ring register blocks the experiments write by hand. The driver itself
@@ -209,7 +252,7 @@ static bool addr_readable(u32 off)
 	if (off >= WIN_WFDMA_CSR_LO && off <= WIN_WFDMA_CSR_HI)
 		return true;
 	if (off == REG_REMAP || off == REG_SEMA || off == REG_SEMA_REP ||
-	    off == REG_ROMCODE)
+	    off == REG_ROMCODE || off == REG_HIF_L1 || off == REG_HIF_L2)
 		return true;
 	if (off >= WIN_POOL_LO && off <= WIN_POOL_HI)
 		return true;
@@ -218,6 +261,14 @@ static bool addr_readable(u32 off)
 	if (off >= WIN_SYSRAM_CFG_LO && off <= WIN_SYSRAM_CFG_HI)
 		return true;
 	if (off >= WIN_CONN_INFRA_LO && off <= WIN_CONN_INFRA_HI)
+		return true;
+	if (off >= WIN_WFTOP_LO && off <= WIN_WFTOP_HI)
+		return true;
+	if (off >= WIN_CONN_INFRA2_LO && off <= WIN_CONN_INFRA2_HI)
+		return true;
+	if (off >= WIN_CR_REMAP_LO && off <= WIN_CR_REMAP_HI)
+		return true;
+	if (off >= WIN_HIF_LO && off <= WIN_HIF_HI)
 		return true;
 	return false;
 }
@@ -398,7 +449,16 @@ static ssize_t wr_write(struct file *f, const char __user *buf, size_t len,
 	       addr <= WIN_WFDMA_RING_EXT_HI) ||
 	      addr == WIN_WFDMA_PREFETCH_CTRL ||
 	      (addr >= WIN_WFDMA_PREFETCH_CFG_LO &&
-	       addr <= WIN_WFDMA_PREFETCH_CFG_HI)) ||
+	       addr <= WIN_WFDMA_PREFETCH_CFG_HI) ||
+	      /* FW-2c: the A-die SPI bridge (host 0x0f4000 = dev 0x7c004000) —
+	       * its cmd/data registers must be written to issue transfers.
+	       * Read-only probes only ever write read commands + zero data. */
+	      (addr >= WIN_BRIDGE_LO && addr <= WIN_BRIDGE_HI) ||
+	      /* HIF remap dance (0x83xxxxxx DFE/PHY + 0x88xxxxxx route space
+	       * from the host): L1 ctrl, L2 addr reg, and the 0x130000 window.
+	       * The probe saves/restores L1 around the dance. */
+	      addr == REG_HIF_L1 || addr == REG_HIF_L2 ||
+	      (addr >= WIN_HIF_LO && addr <= WIN_HIF_HI)) ||
 	    (addr & 3) || val > 0xffffffffu)
 		return -EPERM;
 	mutex_lock(&op_lock);

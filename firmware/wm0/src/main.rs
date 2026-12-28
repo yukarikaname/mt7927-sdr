@@ -1,4 +1,13 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v10).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v11).
+//!
+//! v11 (diagnostics cleanup after fw0v/fw2c): one-shot diagnostics move
+//! to STRIDE-8 mailbox slots (the dead slots are pair-aliased, fw0v —
+//! slot k = 0x004083c0 + 8k = a distinct physical word); the living
+//! marker block moves to the capture-window STATUS PAGE (0x00415000 =
+//! host 0x095000 — true 32-bit granularity, exp255-proven) and is
+//! re-written every heartbeat pass (after the disarm the engine is
+//! stopped, so the block persists; fw0v). Capture flow unchanged from
+//! v10 (priming + k=0 capture + free-run test + early disarm).
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -94,36 +103,49 @@ fn rom_fw_state_set(_value: u32) {
     }
 }
 
-/// Marker/stamp block: the v110 responder mailbox "dead test slots"
-/// (BEACON2+240..255, MCU 0x004083c0..0x004083df = host BAR0 0x0883c0).
-/// Nothing on either side touches them (rawbar module: "used to answer
-/// 'do host SYSRAM writes stick at all'"); pump stores landed there
-/// (exp264) and the host reads them through the rawbar window node
-/// (allowlist 0x080000-0x08ffff). OUTSIDE the capture window — the
-/// fw0t/fw0u free-run stream cannot reach them.
+/// One-shot diagnostics: the v110 responder mailbox "dead test slots"
+/// (BEACON2+240..255, MCU 0x004083c0..0x004083df = host BAR0 0x0883c0),
+/// OUTSIDE the capture window — the fw0t/fw0u free-run stream cannot
+/// reach them. fw0v proved the slots are PAIR-ALIASED (consecutive 32-bit
+/// stores land on one physical word, last-write-wins at both addresses),
+/// so v11 uses STRIDE-8: slot k lives at 0x004083c0 + 8k (8 distinct
+/// physical words). The trap record and step trace survive every failure
+/// mode; the host reads them through the rawbar window node (allowlist
+/// 0x080000-0x08ffff).
 ///
-///   mb[0]  magic 0xDE7927A9 (wm0 family; pump-fw used ...A7)
-///   mb[1]  generation 0x2000000A (v10: fresh-run stamp — the load-cycle
-///          power reset does NOT clear SYSRAM, fw0q/fw0s)
-///   mb[2]  M1 0x10000001  _start entry (after bss zero)
-///   mb[3]  M2 0x10000002  after the direct RDY store
-///   mb[4]  M3 0x10000003  after the ROM FW_STATE setter call
-///   mb[5]  M4 0x10000004  after the priming sequence
-///   mb[6]  M5 0x10000005  after capture k=0 (+ CR9 in mb[11])
-///   mb[7]  M6 0x10000006  all stamps in, heartbeat loop running
-///   mb[8]  trap cause | 0x20000000   (survives the window stream!)
-///   mb[9]  trap epc    | 0x30000000
-///   mb[10] step trace (see STEP_* — stamped BEFORE each risky op)
-///   mb[11] CR9 after capture k=0, | 0x40000000 on poll timeout
-///   mb[12] CR9 re-read after a 2^16-spin delay — movement vs mb[11]
+///   mb[0]  step trace (see STEP_* — stamped BEFORE each risky op)
+///   mb[1]  CR9 after capture k=0, | 0x40000000 on poll timeout
+///   mb[2]  CR9 re-read after a 2^16-spin delay — movement vs mb[1]
 ///          = the engine keeps strobing (free-run) after the capture
-///   mb[13] CR0 readback after the disarm write (IDLE)
-///   mb[14] ICAP CR8 readback (band/AFE selection wm0 inherits; never
+///   mb[3]  CR0 readback after the disarm write (IDLE)
+///   mb[4]  trap cause | 0x20000000
+///   mb[5]  trap epc    | 0x30000000
+///   mb[6]  ICAP CR8 readback (band/AFE selection wm0 inherits; never
 ///          written — exp233)
-///   mb[15] HB counter (per pass — changing between host reads = alive)
-///   mb[16] CR9, re-read every pass (disarm effectiveness over time)
-///   mb[17] CR0, re-read every pass
-const MB: *mut u32 = 0x0040_83c0 as *mut u32;
+///   mb[7]  magic 0xDE7927AA (v11; fresh-run stamp — the load-cycle power
+///          reset does NOT clear SYSRAM, fw0q/fw0s)
+const MB: u32 = 0x0040_83c0;
+
+/// Living marker block: the capture-window STATUS PAGE (MCU 0x00415000 =
+/// host BAR0 0x095000). True 32-bit granularity (the pump-era status
+/// block held distinct words there, exp255) and MCU stores land — but
+/// the free-run engine clobbers the page BEFORE the disarm, so v11
+/// re-writes the whole block every heartbeat pass (idempotent values;
+/// after CR0=IDLE the engine is stopped and the block persists — fw0v).
+/// A pre-disarm trap is covered by the mailbox diagnostics above.
+///
+///   st[0]  magic 0xDE7927AA
+///   st[1]  generation 0x2000000B (v11)
+///   st[2]  M1 0x10000001  _start entry (after bss zero)
+///   st[3]  M2 0x10000002  after the direct RDY store
+///   st[4]  M3 0x10000003  after the ROM FW_STATE setter call
+///   st[5]  M4 0x10000004  after the priming sequence
+///   st[6]  M5 0x10000005  after capture k=0
+///   st[7]  M6 0x10000006  all stamps in, heartbeat loop running
+///   st[8]  HB counter (changing between host reads = alive)
+///   st[9]  CR9, re-read every pass (disarm effectiveness over time)
+///   st[10] CR0, re-read every pass
+const ST: *mut u32 = 0x0041_5000 as *mut u32;
 
 // Step trace values (mb[10]).
 const STEP_ENTRY: u32 = 0x01;
@@ -189,8 +211,16 @@ const POLL_TIMEOUT: u32 = 2_000_000; // pump OP_PCOUNT tos
 
 static mut HB: u32 = 0;
 
-unsafe fn mbw(slot: usize, value: u32) {
-    MB.add(slot).write_volatile(value);
+/// Mailbox one-shot diagnostic slot (stride-8: the dead slots are
+/// pair-aliased, fw0v — slot k = 0x004083c0 + 8k, a distinct physical
+/// word).
+unsafe fn mb(slot: usize, value: u32) {
+    ((MB + slot as u32 * 8) as *mut u32).write_volatile(value);
+}
+
+/// Status-page living-block word (true 32-bit granularity, exp255).
+unsafe fn stw(slot: usize, value: u32) {
+    ST.add(slot).write_volatile(value);
 }
 
 unsafe fn wr(a: *mut u32, v: u32) {
@@ -205,9 +235,11 @@ unsafe fn rmw(a: *mut u32, clr: u32, set: u32) {
     a.write_volatile((a.read_volatile() & !clr) | set);
 }
 
-/// Hardware trap handler: record mcause/mepc into the MAILBOX block, then
+/// Hardware trap handler: record mcause/mepc into the stride-8 mailbox
+/// slots (4/5 — distinct physical words despite the pair aliasing), then
 /// park. The mailbox is outside the capture window — the fw0t/fw0u
-/// free-run stream cannot clobber the record (that is why v10 moved it).
+/// free-run stream cannot clobber the record (that is why v10 moved it
+/// there and v11 gave it stride-8 addressing).
 #[no_mangle]
 unsafe extern "C" fn trap_handler() {
     let cause: usize;
@@ -219,8 +251,8 @@ unsafe extern "C" fn trap_handler() {
         epc = out(reg) epc,
         options(nostack, preserves_flags),
     );
-    MB.add(8).write_volatile((cause as u32) | 0x2000_0000);
-    MB.add(9).write_volatile((epc as u32) | 0x3000_0000);
+    ((MB + 4 * 8) as *mut u32).write_volatile((cause as u32) | 0x2000_0000);
+    ((MB + 5 * 8) as *mut u32).write_volatile((epc as u32) | 0x3000_0000);
     loop {
         core::arch::asm!("wfi", options(nostack));
     }
@@ -269,27 +301,30 @@ pub unsafe extern "C" fn _start() -> ! {
     core::arch::asm!("csrw mie, zero", options(nostack));
 
     // Fresh-run stamps (the load-cycle power reset does NOT clear SYSRAM).
-    mbw(0, 0xDE79_27A9); // magic
-    mbw(1, 0x2000_000A); // generation v10
-    mbw(8, 0); // clear stale trap cause
-    mbw(9, 0); // clear stale trap epc
-    mbw(11, 0); // clear stale stamps
-    mbw(12, 0);
-    mbw(13, 0);
-    mbw(14, 0);
-    mbw(10, STEP_ENTRY);
-    mbw(2, 0x1000_0001); // M1: entered _start
+    // v11: one-shot diagnostics -> stride-8 mailbox; living markers ->
+    // status page (self-healed every pass below).
+    mb(7, 0xDE79_27AA); // magic (mailbox)
+    mb(0, STEP_ENTRY);
+    mb(1, 0); // clear stale CR9a
+    mb(2, 0); // clear stale CR9b
+    mb(3, 0); // clear stale CR0-disarm readback
+    mb(4, 0); // clear stale trap cause
+    mb(5, 0); // clear stale trap epc
+    mb(6, 0); // clear stale CR8
+    stw(0, 0xDE79_27AA); // magic (status page)
+    stw(1, 0x2000_000B); // generation v11
+    stw(2, 0x1000_0001); // M1: entered _start
 
     // Readiness: FW_PWR_ON | FW_N9_ON so the driver's N9_RDY poll passes.
     // Direct store first (host/MCU view), then the ROM API setter (the
     // view the vendor WM uses to advance FW_STATE — the fw0d trace shows
     // the MCU's FW_START ack waits ~3 s for it).
     MT_CONN_ON_MISC.write_volatile(MT_CONN_ON_MISC.read_volatile() | FW_PWR_ON | FW_N9_ON);
-    mbw(3, 0x1000_0002); // M2: RDY store done
-    mbw(10, STEP_RDY);
+    stw(3, 0x1000_0002); // M2: RDY store done
+    mb(0, STEP_RDY);
     rom_fw_state_set(FW_PWR_ON | FW_N9_ON);
-    mbw(4, 0x1000_0003); // M3: ROM FW_STATE call returned
-    mbw(10, STEP_ROM);
+    stw(4, 0x1000_0003); // M3: ROM FW_STATE call returned
+    mb(0, STEP_ROM);
 
     // --- priming (pump setup_sequence, MT6639 addresses, window route
     // ICAP0 -> SYSRAM 0x414000; CR8 untouched per exp233) ---
@@ -317,8 +352,8 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(DFE_LANE, DFE_LANE_DEFAULT);
     wr(CAPTRIG, CAPTRIG_ARMED); // ONE full write of the armed value
     wr(CAPTRIG_EVT, 0);
-    mbw(5, 0x1000_0004); // M4: priming sequence issued
-    mbw(10, STEP_PRIMED);
+    stw(5, 0x1000_0004); // M4: priming sequence issued
+    mb(0, STEP_PRIMED);
 
     // --- capture k=0: stock tap, RATE0 m=3, 256 beats -> window words
     // 0..511 (MCU 0x414000..0x4147ff = host 0x094000) ---
@@ -330,7 +365,7 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     wr(ICAP_CR0, ICAP_IDLE);
     wr(ICAP_CR0, ICAP_ARM);
-    mbw(10, STEP_TRIGGERED); // stamped BEFORE the trigger (trap suspect)
+    mb(0, STEP_TRIGGERED); // stamped BEFORE the trigger (trap suspect)
     wr(ICAP_CR0, ICAP_TRIGGER);
     // Bounded busy poll (CR0 bit1 clears when the capture completes).
     let mut n = 0;
@@ -342,53 +377,55 @@ pub unsafe extern "C" fn _start() -> ! {
             break;
         }
     }
-    mbw(10, if ok { STEP_POLL_OK } else { STEP_POLL_TO });
+    mb(0, if ok { STEP_POLL_OK } else { STEP_POLL_TO });
     let cr9 = ICAP_CR9.read_volatile();
-    mbw(11, cr9 | if ok { 0 } else { 0x4000_0000 });
-    mbw(6, 0x1000_0005); // M5: capture k=0 done
-    mbw(10, STEP_CR9);
+    mb(1, cr9 | if ok { 0 } else { 0x4000_0000 });
+    stw(6, 0x1000_0005); // M5: capture k=0 done
+    mb(0, STEP_CR9);
 
     // Free-run test: CR9 again after a short delay. Movement = the
     // engine keeps strobing after the capture (nobody bounded it).
     for _ in 0..(1 << 16) {
         core::hint::spin_loop();
     }
-    mbw(12, ICAP_CR9.read_volatile());
+    mb(2, ICAP_CR9.read_volatile());
 
-    // Early disarm: CR0 = IDLE (EN=0), then readback. Per-pass mb[16]/
-    // mb[17] re-reads show whether it stopped the engine.
+    // Early disarm: CR0 = IDLE (EN=0), then readback. Per-pass st[9]/
+    // st[10] re-reads show whether it stopped the engine.
     wr(ICAP_CR0, ICAP_IDLE);
     for _ in 0..4096 {
         core::hint::spin_loop();
     }
-    mbw(13, ICAP_CR0.read_volatile());
-    mbw(10, STEP_DISARMED);
+    mb(3, ICAP_CR0.read_volatile());
+    mb(0, STEP_DISARMED);
 
     // CR8 diagnostic (band/AFE selection wm0 inherits; read-only). If
     // this read traps, the mailbox record + step trace pinpoint it and
     // the capture stamps above survive.
-    let cr8 = ICAP_CR8.read_volatile();
-    mbw(14, cr8);
-    mbw(10, STEP_CR8);
-    mbw(7, 0x1000_0006); // M6: all stamps in
+    mb(6, ICAP_CR8.read_volatile());
+    mb(0, STEP_CR8);
+    stw(7, 0x1000_0006); // M6: all stamps in
 
-    // Heartbeat loop: SELF-HEALING mailbox block — every pass rewrites
-    // the idempotent words (magic/gen/M1-M6/HB) and re-reads CR9/CR0.
-    // A changing mb[15] between host reads proves wm0 is alive.
-    mbw(10, STEP_LOOP);
+    // Heartbeat loop: SELF-HEALING status-page block — every pass
+    // rewrites the idempotent words (magic/gen/M1-M6/HB) and re-reads
+    // CR9/CR0. After the disarm the engine is stopped, so the block
+    // persists; a pre-disarm clobber is healed on the next pass, and a
+    // pre-disarm TRAP is covered by the stride-8 mailbox diagnostics.
+    // A changing st[8] between host reads proves wm0 is alive.
+    mb(0, STEP_LOOP);
     loop {
         HB = HB.wrapping_add(1);
-        mbw(0, 0xDE79_27A9);
-        mbw(1, 0x2000_000A);
-        mbw(2, 0x1000_0001);
-        mbw(3, 0x1000_0002);
-        mbw(4, 0x1000_0003);
-        mbw(5, 0x1000_0004);
-        mbw(6, 0x1000_0005);
-        mbw(7, 0x1000_0006);
-        mbw(15, HB);
-        mbw(16, ICAP_CR9.read_volatile());
-        mbw(17, ICAP_CR0.read_volatile());
+        stw(0, 0xDE79_27AA);
+        stw(1, 0x2000_000B);
+        stw(2, 0x1000_0001);
+        stw(3, 0x1000_0002);
+        stw(4, 0x1000_0003);
+        stw(5, 0x1000_0004);
+        stw(6, 0x1000_0005);
+        stw(7, 0x1000_0006);
+        stw(8, HB);
+        stw(9, ICAP_CR9.read_volatile());
+        stw(10, ICAP_CR0.read_volatile());
         // Spin delay (~2^20 iterations) instead of `wfi`: with no
         // interrupt sources wired in FW-0 a wfi would park the core and
         // freeze the heartbeat, making liveness unobservable from the

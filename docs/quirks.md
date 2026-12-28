@@ -342,6 +342,30 @@
   0x07ffff = MCU 0xe0400000 = "WF_UMAC_SYSRAM host window (64 KiB ICAP0
   pool buffer)". The pool ring's host-side read path likely starts here.
 
+- **No A-die SPI bridge on MT6639 (fw2c, 2026-12-28).** The mt7922-sdr
+  bridge (dev `0x7c004000` = host BAR0 `0x0f4000` via the driver's
+  fixed_map) is dead zero on MT6639 — status/die-ID/crystal reads return
+  0 with the radio idle AND under load (8 passive samples + ping
+  traffic). The mt7922-sdr tuning/gain/rate path does not transfer to
+  this chip. Read-only probes; no fire needed.
+- **The HIF L2 remap dance is dead on MT6639.** L1 ctrl `0x155024`
+  writes do not stick (readback 0 after `wr`), and the `0x130000` window
+  is fixed-function: identical word patterns for every L2 target
+  (incl. the CR0 control test, which must read `0x400`). The host cannot
+  reach `0x83xxxxxx`/`0x88xxxxxx` this way.
+- **`0x83xxxxxx` DFE/PHY + `0x88xxxxxx` route space are host-blind.**
+  Not in the fixed_map (except the `0x830c0000` page → host `0x000000`,
+  reads 0); regidx/regval (MCU-mediated) reads 0 for `0x8308xxxx+`;
+  WM-context reads return 0 while WM-context writes take effect (exp254
+  + fw2c). **wm0-owned priming is the only path** — fw0t–fw0v prove it
+  works; the host sees results through the ICAP window.
+- **ICAP is directly host-readable (fw2c win).** fixed_map
+  `{0x80020000 → 0x0b0000}`: CR0 at host `0x0b3090` reads `0x400` (the
+  documented reset value) with no MCU mediation. The whole WF_TOP_MISC
+  page is host-visible; rawbar allowlist extended accordingly (plus the
+  `0x0f` CONN_INFRA window and the HIF dance registers, all documented
+  in the module header).
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

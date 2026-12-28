@@ -7,13 +7,28 @@ MCU aperture offset from the PCIe BAR0 mapping used by `mt7927-rawbar`.
 
 | Block | Host BAR0 | MCU side | Access |
 |:--|:--|:--|:--|
+| WF_MCU_BUS_CR_REMAP | `0x000000–0x000fff` | `0x830c0000` | host read (rawbar; reads 0 at rest) |
 | WFDMA registers | `0x002000+` | `0x54000000+` | host RW (driver) |
+| WF_UMAC_SYSRAM (pool) | `0x070000–0x07ffff` | `0x40000000`/MCU `0xe0400000` | host read (rawbar); "64 KiB ICAP0 pool buffer" — FW-3 route target |
 | WF_MCU_SYSRAM window | `0x080000–0x08ffff` | `0x00400000` | host read; writes land nowhere |
 | WF_MCU_SYSRAM_CFG / ICAP window | `0x090000–0x09ffff` | `0x00410000`; ICAP window at `0x00414000–0x00416fff` | host read (rawbar) |
-| CONN_INFRA MISC | `0x0e0000–0x0e0fff` | `0x7c060000+` | MISC bit0 writable; upper bits ignored |
+| **WF_TOP_MISC_OFF (ICAP!)** | `0x0b0000–0x0bffff` | `0x80020000+` | host read (**proven**: CR0 `0x0b3090` = `0x400` reset value — direct host access to the capture engine, no MCU mediation) |
+| WF_TOP_MISC_ON | `0x0c0000–0x0cffff` | `0x81020000+` | host read |
 | WFDMA MIRROR (CSR) | `0x0d4000+` | — | host RW (driver); ring bases/counters |
+| CONN_INFRA MISC | `0x0e0000–0x0e0fff` | `0x7c060000+` | MISC bit0 writable; upper bits ignored |
+| CONN_INFRA (bridge?) | `0x0f0000–0x0fffff` | `0x7c000000+` | host read; **no A-die SPI bridge on MT6639** (mt7922's `0x7c004000` → `0x0f4000`: dead zero, radio idle AND under load) |
 | PCIe2AP remap / semaphore | `0x021008`, `0x040000`, `0x040400` | — | semaphore remap dance; rawbar RW allowlist |
+| HIF remap (L1/L2) | ctrl `0x155024`, L2 addr `0x0120`, window `0x130000–0x130fff` | — | **dead on MT6639**: L1 writes do not stick (readback 0), window is fixed-function (same pattern for every target) |
 | ROM / patch / regions | — | `0x00800000–0x009fffff`, `0x02200000+`, `0xe0000000+` | MCU-only (download/execute) |
+
+The host-side register map is the driver's `default_fixed_map`
+(mt7925/pci.c — authoritative; rows above marked with fixed-map entries).
+**The `0x83xxxxxx` DFE/PHY and `0x88xxxxxx` route space are NOT in the
+fixed map and are host-blind by every known path**: not fixed-mapped,
+regidx/regval (MCU-mediated) reads 0 for `0x8308xxxx+`, the HIF L2 dance
+does not activate, and WM-context reads return 0 (exp254) while WM writes
+take effect. **Priming must run from WM context (wm0)** — fw0t–fw0v
+prove it works; the host sees the results through the ICAP window.
 
 SYSRAM writes from the host are silently dropped; the only host→MCU
 channels are the driver's WFDMA rings. PEER register access through the
