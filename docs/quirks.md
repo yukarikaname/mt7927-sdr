@@ -404,6 +404,18 @@
   Still true: check the mailbox CR9 stamp (slot 1, |0x40000000 =
   timeout) before trusting any fire's window content.
 
+- **CSD gain writes reach the capture path but the mt7922 template
+  needs MT6639 encoding refinement (fw13, 2026-12-29).** v17 added
+  mt7922-sdr's manual-gain sequence (both chains; +0x108/+0x150/+0xd0/
+  +0xc4) to priming: the capture data changed (writes land — the CSD
+  space 0x83000000+chain<<16 is live for wm0) but as **channel-specific
+  intermittent near-zero dropouts** (hi 42/512, lo 20/512 beats,
+  scattered; core noise floor otherwise unchanged, std 11.5→20.0), not
+  clean amplification. The mt7922 offsets likely differ — the ROM's CSD
+  field-insert service is at **0x830001ac**, and w1700k's MT7996 CSD map
+  is the closest reference. Test offsets one at a time before trusting
+  any gain value.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v16).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v17).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -38,6 +38,10 @@
 //! before TRIGGER — mt7922-sdr's position). fw10 proved the page
 //! wm0-writable+readable (readback exactly 0x100) but v15 wrote it after
 //! the disarm — too late to feed the engine. Single variable vs v15.
+//! v17 (fw13): manual CSD gain (mt7922-sdr template, both chains,
+//! digital max +31) inside priming — the fw12 noise floor (std ~11
+//! counts) should scale visibly if the gain applies to the capture
+//! path. Single variable vs v16.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -267,6 +271,20 @@ const POLL_TIMEOUT: u32 = 2_000_000; // pump OP_PCOUNT tos
                                      // tap-feed candidate; v15 probes it guarded (step stamps + one readback).
 const MAC_CLK0: *mut u32 = 0x820e_3000 as *mut u32;
 const MAC_CLK_RXONLY: u32 = 0x100;
+// fw13 (v17): CSD gain blocks (mt7922-sdr sdr_rf_gain template — the
+// layout "matches the MT7996 map published by w1700k-sdr"; the ROM's
+// field-insert service at 0x830001ac confirms the CSD space is live).
+// Manual-gain writes, mt7922 order (+0x108, +0x150, +0xd0, then +0xc4
+// LAST), BOTH chains. Test values: lna=4, lpf=9, digital=+31 (max — the
+// biggest, most unmissable amplitude change; the fw12 noise floor std
+// ~11 counts should scale ~35x if digital gain applies to the capture
+// path). 0x83 reads are gated (exp254) — verification is the capture
+// amplitude itself.
+const CSD0: u32 = 0x8300_0000;
+const CSD1: u32 = 0x8301_0000;
+const CSD_FORCE_LNA: u32 = 3 | (4 << 8) | (9 << 12) | (4 << 16) | (9 << 20); // +0xc4
+const CSD_DIG_MAX: u32 = 31 << 24; // +0x108
+const CSD_FORCE_D: u32 = 0x8000_0000 | (4 << 20); // +0x150
 
 static mut HB: u32 = 0;
 
@@ -374,7 +392,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0010); // generation v12
+    stw(6, 0x2000_0011); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -422,6 +440,15 @@ pub unsafe extern "C" fn _start() -> ! {
     // post-disarm probe read back exactly 0x100). v15 wrote it after the
     // disarm — too late to feed the engine; here it precedes TRIGGER.
     wr(MAC_CLK0, MAC_CLK_RXONLY);
+    // fw13 (v17): manual gain on both CSD chains (mt7922-sdr order:
+    // +0x108, +0x150, +0xd0 clear, +0xc4 LAST). The A-die analog clamp
+    // (0x768) has no MT6639 bridge equivalent — skipped.
+    for csd in [CSD0, CSD1] {
+        wr((csd + 0x108) as *mut u32, CSD_DIG_MAX);
+        wr((csd + 0x150) as *mut u32, CSD_FORCE_D);
+        wr((csd + 0xd0) as *mut u32, 0);
+        wr((csd + 0xc4) as *mut u32, CSD_FORCE_LNA);
+    }
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
@@ -514,7 +541,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0010);
+        stw(6, 0x2000_0011);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

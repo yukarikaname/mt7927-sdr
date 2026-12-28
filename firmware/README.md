@@ -360,6 +360,21 @@ reference-comparison table in `docs/roadmap.md`).
   | fw11 (v16) | MAC-clock op MOVED INTO priming (mt7922-sdr's position: after CAPTRIG arm, before TRIGGER) | **FIRST BOUNDED DETERMINISTIC CAPTURE**: poll cleared, **CR9a = CR9b = 0x3fc = 1020** (stops at ADDR0_END, zero movement in the delay — no free-run), and the window head showed **per-beat VARYING words** — the first time-varying tap data ever under wm0 (all prior fires: constant DC pairs). |
   | fw12 | v16 re-fire + full 512-word window dump | **Reproduced**: CR9=0x3fc again (deterministic ×2), MAC clock persisted (st[13]=0x100), **uniq=440/512** (DC-idle would be ~2). Structure: both 16-bit halves vary around a common DC center (~0x3fd0), std ≈ 11 counts (0.02% FS), **lag-1 autocorrelation +0.65/+0.58 decaying to ~0 by lag 3–4, I/Q cross-correlation −0.015** = independent-channel band-limited noise = **the ADC noise floor of an untuned front end**. |
 
+- **fw13 (2026-12-29): CSD gain writes REACH the capture path — but
+  the mt7922 template needs MT6639 encoding refinement.** v17 added
+  mt7922-sdr's manual-gain sequence (both chains, +0x108 digital max,
+  +0x150 force-D, +0xd0 clear, +0xc4 force-LNA/LPF last) to priming.
+  Result: the capture data CHANGED (proof the writes land and the CSD
+  space is live for wm0) — but as **channel-specific intermittent
+  dropouts** (hi: 42/512 beats near-zero, lo: 20/512, scattered; the
+  rest = the same pegged noise floor, core std 11.5→20.0), not clean
+  amplification. The mt7922 offsets (0xc4/0x108/0x150/0xd0) likely
+  differ on MT6639 — the ROM's CSD field-insert service sits at
+  **0x830001ac** (a different offset), and w1700k's MT7996 CSD map is
+  the closest reference. Next for gain: RE the MT6639 CSD layout, then
+  test offsets ONE at a time (isolate the dropout cause from the gain
+  effect).
+
   **What this means:** the roadmap's "the tap feed opens only inside
   the WM's own (encrypted) capture path" is FALSIFIED — the missing
   ingredient was mt7922-sdr's receive-only MAC-clock op (0x820e3000 |=
