@@ -144,14 +144,19 @@ export.
 The host↔MCU protocol is documented in [protocol.md](protocol.md); the
 RAM image file format is decoded (protocol.md §6, golden-vector tested
 in `firmware/proto/`). The project lives in [`firmware/`](../firmware/)
-(design + milestones FW-0a..FW-4 in its README). **FW-0b is
-hardware-verified**: our own RISC-V code replaces the vendor WM and
-RUNS on the chip (heartbeat word ticks at host `0x095000`; the
-driver's N9_RDY poll passes) after the PDA compensating word was added
-to the region payload — the loader silently rejects PDA-failing
-regions. Next: FW-1 (wm0 answers the driver's post-load command
-sequence so wiphy registers). An open minimal responder image can boot
-under the stock driver:
+(design + milestones FW-0a..FW-4 in its README). **The platform runs
+fully under open firmware (fw0s, 2026-12-28)**: wm0 v7 boots, loops
+forever (staged markers M1–M6, zero traps), RDY=3, and with the driver
+patch chain (FW_START fire-and-forget + synthesized NIC_CAPA + CLC/
+set_eeprom skips) the stock driver completes probe in one cycle —
+**wiphy registers, the win node reads, and iqd streams UDP datagrams
+to a client**. The wall map (fw0k–fw0s) and the discoveries are in
+`firmware/README.md`: MCU→WM command delivery = machine software
+interrupt (MSIP, masked in v7 — FW-1 = unmask + service), BAR≥0x98000
+unmapped, power reset does not clear the SYSRAM window, ROM-call
+clobber hazard. Next: FW-1 (wm0 services the SW-interrupt command
+path) then FW-2 (wm0 owns DFE priming → live IQ at the tap). An open
+minimal responder image can boot under the stock driver:
 
 - Implement the command subset in protocol.md §6: power control, patch
   semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,

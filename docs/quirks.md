@@ -273,6 +273,39 @@
   lands. Also: NIC_POWER_CTRL at each load cycle re-inits the visible
   SYSRAM window (diffs vs a running-WM baseline are ~97% noise).
 
+- **Open-firmware platform runs (fw0n–fw0s, 2026-12-28).** With the
+  driver patch chain (FW_START fire-and-forget; NIC_CAPA synthesized
+  dual-band/2-chain; CLC + set_eeprom skipped), the stock driver
+  completes probe in ONE cycle under wm0: wiphy registers, the win
+  node reads, iqd streams 16 UDP datagrams to a client, RDY=3. The
+  wall map and the fixes are in firmware/README.md (fw0k–fw0s table).
+- **BAR↔MCU mapping + the unmapped-tail hazard.** BAR = MCU −
+  0x380000 (fixed windows 0x80000↔0x00400000, 0x90000↔0x00410000).
+  Verified-mapped for the capture/dump area: BAR 0x94000–0x97840;
+  **BAR ≥ 0x98000 reads zero** (unmapped or not RAM) even though the
+  rawbar allowlist covers 0x90000–0x9ffff — debug scratch/markers
+  must stay inside the verified range (fw0q read "all-zero markers"
+  at 0x98000 while wm0 was actually running fine).
+- **The load-cycle power reset does NOT clear the SYSRAM window.**
+  Stale dump/marker residue persisted across fires (fw0q→fw0s); the
+  fw0g "power cycle re-inits the window" note was really the vendor
+  WM's own live state dominating the diff. Generation-stamp any
+  scratch area you read back after a fire.
+- **MCU→WM signaling = machine software interrupt (MSIP).** wm0 v5/v6
+  trapped on mcause 0x80000003 during normal execution (epc = spin
+  loop, fw0q/r) — the patch signals the WM core this way; it is
+  almost certainly the host-command delivery path (w1700k mcu_irq.h:
+  software IRQs + CCIF mailboxes). wm0 v7 masks interrupts
+  (`csrw mie, zero`) for stability; FW-1 = unmask + service.
+- **ROM function clobber hazard.** The ROM FW_STATE setter (0x837d1c)
+  uses a4/a5 internally; an asm call block that declares only a0/ra/t0
+  lets the compiler keep live values there across the call — one
+  marker store misrouted (fw0r: M3 landed at a garbage address).
+  Declare ALL caller-saved registers clobbered around ROM calls.
+- **iqd needs `--bind 0.0.0.0`.** Without it `sendto` fails with
+  EINVAL (the default bind leaves the socket unusable for the unicast
+  path) — bit us twice (first e2e, fw0o).
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

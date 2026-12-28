@@ -36,18 +36,37 @@ const FW_N9_ON: u32 = 1 << 1;
 /// view of the CONN aperture than the ROM API uses, so call the ROM
 /// function instead (the vendor WM does the same via the table).
 #[inline(always)]
-fn rom_fw_state_set(value: u32) {
+fn rom_fw_state_set(_value: u32) {
+    // Value is fixed at 3 (FW_PWR_ON | FW_N9_ON) — hardcoded so the asm
+    // block is self-contained.
     unsafe {
-        // lui 0x838 + addi -740 = 0x837d1c; a0 = value; leaf call.
+        // lui 0x838 + addi -740 = 0x837d1c; leaf call. ALL caller-saved
+        // registers are declared clobbered: the ROM function uses a4/a5
+        // internally, and fw0r proved an undeclared clobber misrouted a
+        // marker store (M3 landed at a garbage address). Declaring every
+        // caller-saved output forces the compiler to spill live values
+        // across the call.
         core::arch::asm!(
+            "li a0, 3",
             "lui t0, 0x838",
             "addi t0, t0, -740",
-            "mv a0, {value}",
             "jalr ra, t0, 0",
-            value = in(reg) value,
-            lateout("a0") _,
+            out("a0") _,
             out("ra") _,
             out("t0") _,
+            out("a1") _,
+            out("a2") _,
+            out("a3") _,
+            out("a4") _,
+            out("a5") _,
+            out("a6") _,
+            out("a7") _,
+            out("t1") _,
+            out("t2") _,
+            out("t3") _,
+            out("t4") _,
+            out("t5") _,
+            out("t6") _,
             options(nostack),
         );
     }
@@ -69,12 +88,68 @@ const HB_WORD: *mut u32 = 0x0041_5000 as *mut u32;
 /// (0x54000500, 16 words — producer/consumer idx) into the capture
 /// window (0x00414000 = host BAR0 0x094000) every heartbeat pass.
 const DUMP_SRC: *const u32 = 0x0226_9f00 as *const u32;
-const DUMP_WORDS: usize = 3584; /* 14 KiB: RX2/RX3 payloads + descriptors */
+/* 3520 words (13.75 KiB): RX2/RX3 payloads + descriptors, minus the last
+ * 4 RX2 descriptor slots — the tail is reserved for the ring-regs copy
+ * (words 3520-3535) and the marker block (words 3536-3547), all inside
+ * the VERIFIED-mapped BAR range 0x94000-0x97840 (fw0q: markers at
+ * MCU 0x00418000 / BAR 0x98000 read back zero — that BAR offset is
+ * either unmapped or not RAM; do not use it). */
+const DUMP_WORDS: usize = 3520;
 const REGS_SRC: *const u32 = 0x5400_0500 as *const u32;
 const REGS_WORDS: usize = 16; /* ring regs 0x54000500-0x5400053f */
 const DUMP_DST: *mut u32 = 0x0041_4000 as *mut u32;
 
+/// fw0p follow-up: the ring dump never showed up in the fw0n-era driver
+/// state (window zero via BOTH rawbar and the win node — the read path is
+/// fine, so wm0 either never booted or died before/inside the dump loop;
+/// RDY=3 is ambiguous because 0x7c0600f0 may survive the load-cycle power
+/// reset). Staged markers localize the stopping point:
+///
+///   word 0  M1 0x10000001  _start entry (after bss zero)
+///   word 1  M2 0x10000002  after the direct RDY store
+///   word 2  M3 0x10000003  after the ROM FW_STATE setter call
+///   word 3  M4 0x10000004  after the first ULM2 probe read
+///   word 4  M5 0x10000005  after the first dump write
+///   word 5  M6 0x10000006  after the first full loop pass (spin done)
+///   word 8  trap cause | 0x20000000
+///   word 9  trap epc    | 0x30000000
+///
+/// At MCU 0x00417740 = host BAR0 0x097740 — inside the dump region but
+/// past the shrunk dump (3520 words) and the ring-regs copy (words
+/// 3520-3535), so nothing overwrites it, and inside the VERIFIED-mapped
+/// BAR range 0x94000-0x97840 (fw0q proved MCU 0x00418000 / BAR 0x98000
+/// reads back zero — unmapped or not RAM; do not use it).
+const MARK_BASE: *mut u32 = 0x0041_7740 as *mut u32;
+
 static mut HB: u32 = 0;
+
+unsafe fn mark(slot: usize, value: u32) {
+    MARK_BASE.add(slot).write_volatile(value);
+}
+
+/// Hardware trap handler: record mcause/mepc into the marker block, then
+/// park. Installed as mtvec before any risky access, so a load/store fault
+/// (e.g. an ULM2 read in an unexpected bus state) is visible from the host
+/// instead of killing the core silently.
+#[no_mangle]
+unsafe extern "C" fn trap_handler() {
+    let cause: usize;
+    let epc: usize;
+    core::arch::asm!(
+        "csrr {cause}, mcause",
+        "csrr {epc}, mepc",
+        cause = out(reg) cause,
+        epc = out(reg) epc,
+        options(nostack, preserves_flags),
+    );
+    MARK_BASE
+        .add(8)
+        .write_volatile((cause as u32) | 0x2000_0000);
+    MARK_BASE.add(9).write_volatile((epc as u32) | 0x3000_0000);
+    loop {
+        core::arch::asm!("wfi", options(nostack));
+    }
+}
 
 /// Set the readiness bits and idle forever, heartbeatting.
 ///
@@ -94,12 +169,41 @@ pub unsafe extern "C" fn _start() -> ! {
         bss = bss.add(1);
     }
 
+    // Install the trap handler FIRST (fw0p follow-up): from here on any
+    // fault is recorded in the marker block instead of killing the core
+    // silently (mtvec otherwise holds whatever the bootloader left).
+    core::arch::asm!(
+        "la t0, {handler}",
+        "csrw mtvec, t0",
+        handler = sym trap_handler,
+        options(nostack, preserves_flags),
+    );
+    // fw0r: wm0 trapped on a MACHINE SOFTWARE INTERRUPT (mcause
+    // 0x80000003) during the first spin — the MCU/patch signals the WM
+    // core this way (the host-command delivery path, FW-1 territory).
+    // Until a proper interrupt service exists, mask all machine
+    // interrupts so wm0 keeps running (exceptions still trap and are
+    // recorded; only interrupts are deferred).
+    core::arch::asm!("csrw mie, zero", options(nostack));
+    mark(0, 0x1000_0001); // M1: entered _start
+    mark(6, 0x2000_0007); // generation marker: fresh v7+ run (overwrites
+                          // any stale dump residue in this slot)
+    mark(8, 0); // clear stale trap cause
+    mark(9, 0); // clear stale trap epc
+
     // Readiness: FW_PWR_ON | FW_N9_ON so the driver's N9_RDY poll passes.
     // Direct store first (host/MCU view), then the ROM API setter (the
     // view the vendor WM uses to advance FW_STATE — the fw0d trace
     // shows the MCU's FW_START ack waits ~3 s for it).
     MT_CONN_ON_MISC.write_volatile(MT_CONN_ON_MISC.read_volatile() | FW_PWR_ON | FW_N9_ON);
+    mark(1, 0x1000_0002); // M2: RDY store done
     rom_fw_state_set(FW_PWR_ON | FW_N9_ON);
+    mark(2, 0x1000_0003); // M3: ROM FW_STATE call returned
+
+    // ULM2 probe: if this read faults (unexpected bus state in the
+    // fw0n-era driver flow?), the trap handler records cause+epc.
+    let _probe = DUMP_SRC.read_volatile();
+    mark(3, 0x1000_0004); // M4: ULM2 readable
 
     loop {
         HB = HB.wrapping_add(1);
@@ -112,6 +216,9 @@ pub unsafe extern "C" fn _start() -> ! {
                 DUMP_DST
                     .add(i)
                     .write_volatile(DUMP_SRC.add(i).read_volatile());
+                if i == 1 {
+                    mark(4, 0x1000_0005); // M5: first dump write landed
+                }
                 i += 1;
             }
             let mut j = 0;
@@ -128,6 +235,9 @@ pub unsafe extern "C" fn _start() -> ! {
         // host. The spin keeps the word ticking.
         for _ in 0..(1 << 20) {
             core::hint::spin_loop();
+        }
+        if HB == 1 {
+            mark(5, 0x1000_0006); // M6: first full pass done
         }
     }
 }

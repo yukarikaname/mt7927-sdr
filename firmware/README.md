@@ -155,6 +155,37 @@ reference-comparison table in `docs/roadmap.md`).
   commands) is the bounded path to a stable platform under wm0;
   the delivery-mechanism RE stays open for strategy A.
 
+- **fw0k–fw0s (2026-12-27/28): STRATEGY B LANDED — the platform runs
+  fully under open firmware.** The wall map, one fire per wall:
+
+  | fire | driver change | result |
+  |:--|:--|:--|
+  | fw0k | skip NIC_CAPA query | next wall: `0x0013002d` = the EEPROM read inside `mt7925_load_clc` |
+  | fw0l | skip CLC load | next wall: `0x0002002d` = `mt7925_mcu_set_eeprom` (EFUSE_CTRL buffer-mode write); "Invalid MAC address" random fallback seen |
+  | fw0m | skip set_eeprom | probe reaches `wiphy_register` → WARN (core.c:1155) → "register device failed": the skipped NIC_CAPA left `cap.has_2ghz/has_5ghz = 0` → no bands → registration rejected |
+  | fw0n | **synthesize** NIC_CAPA (dual-band 2.4+5 GHz, 2 chains, chip_cap 0 = no MLO/EML) | **wiphy registers, win node alive, probe completes in ONE cycle** (no reset loop; DBDC `0x28` + DOMAIN `0x15` timeouts tolerated) |
+  | fw0o/p | — | data path: iqd burst → **16 UDP datagrams at the client** (the EINVAL was a missing `--bind 0.0.0.0`; window contents zero — see fw0q) |
+  | fw0q/r | wm0 v5/v6 staged markers + trap handler | **wm0 boots and runs** — but traps on a MACHINE SOFTWARE INTERRUPT (mcause `0x80000003`, epc = spin loop): the MCU/patch signals the WM core this way — **the host-command delivery path** (FW-1 territory). Also fixed: undeclared ROM-call clobbers (the ROM setter uses a4/a5 — a marker store misrouted) and marker placement (BAR 0x98000 reads zero — unmapped; verified-mapped range is BAR 0x94000–0x97840) |
+  | fw0s | wm0 v7: `csrw mie, zero` at entry + full caller-saved clobbers + generation marker | **ALL markers M1–M6 + generation, zero traps, full loop completes, RDY=3, 16 datagrams, stable** — wm0 alive and looping forever |
+
+  Discoveries banked for FW-1/FW-2:
+  - **BAR↔MCU mapping**: BAR = MCU − 0x380000 (0x80000↔0x00400000,
+    0x90000↔0x00410000). Verified-mapped for the dump area:
+    BAR 0x94000–0x97840; **BAR ≥ 0x98000 reads zero (unmapped or not
+    RAM)** — debug scratch must stay inside the verified range.
+  - **The load-cycle power reset does NOT clear the whole SYSRAM
+    window** (stale dump residue persisted across fires) — corrects
+    the fw0g interpretation; marker/dump areas need generation stamps.
+  - **MCU→WM signaling = machine software interrupt** (MSIP): the
+    vendor WM's command path almost certainly services it (w1700k
+    mcu_irq.h: software IRQs + CCIF mailboxes, 48 channels). wm0 v7
+    masks interrupts (stable but deaf); FW-1 = unmask + service.
+  - Driver-side patch chain (itx build tree, installed): connac-lib
+    FW_START `wait_resp=false`; mt7925-common `run_firmware` skips
+    NIC_CAPA/CLC/fw_log + synthesizes caps; `__mt7925_init_hardware`
+    skips set_eeprom. Vendor-flow compatible (fire-and-forget + the
+    N9_RDY poll still gates correctness).
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

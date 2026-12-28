@@ -95,8 +95,23 @@ def main() -> int:
 
     cli = connect()
     try:
+        rh = None
+        if a.put or a.get:
+            # SFTP paths are REMOTE: resolve $HOME / ~ against the remote
+            # home (a local expandvars would use the Mac's home).
+            _, ho, _ = cli.exec_command("echo $HOME", timeout=8)
+            rh = ho.read().decode().strip() or "/"
+
+        def rpath(p: str) -> str:
+            if p.startswith("$HOME"):
+                return rh + p[len("$HOME") :]
+            if p.startswith("~"):
+                return rh + p[1:]
+            return p
+
         if a.put:
             src, dst = a.put
+            dst = rpath(dst)
             sftp = cli.open_sftp()
             sftp.put(src, dst)
             sftp.close()
@@ -104,6 +119,7 @@ def main() -> int:
             return 0
         if a.get:
             src, dst = a.get
+            src = rpath(src)
             sftp = cli.open_sftp()
             sftp.get(src, dst)
             sftp.close()
