@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v14).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v16).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -25,6 +25,19 @@
 //! whether the missing beat-clock gates caused the engine stalls
 //! (3/4 fires) / free-runs (1/4). Single variable; everything else
 //! identical to v13.
+//! v15 (fw10): two ROM-RE-driven changes — (1) BN_CLK0/1 back to the
+//! v8-proven bit25-only 0x02000000 (the ROM RMWs these registers as
+//! "keep [31:24], set bit10" — the mt7922-style low gates 0x3840 are not
+//! part of the MT6639 pattern, and the full writes correlate with the
+//! engine stalls); (2) the guarded MAC-clock probe (0x820e3000 |= 0x100,
+//! mt7922-sdr's receive-only op) after the grant release — the old
+//! "store traps" conclusion was an inference invalidated by the
+//! grant-gating discovery, and the ROM's MACCLK cluster does direct
+//! lw/sw RMW on 0x820e3xxx.
+//! v16 (fw11): the MAC-clock op moves INTO priming (after CAPTRIG arm,
+//! before TRIGGER — mt7922-sdr's position). fw10 proved the page
+//! wm0-writable+readable (readback exactly 0x100) but v15 wrote it after
+//! the disarm — too late to feed the engine. Single variable vs v15.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -166,6 +179,9 @@ const MB: u32 = 0x0040_83c0;
 ///   st[10] CR9, re-read every pass (disarm effectiveness over time)
 ///   st[11] CR0, re-read every pass
 ///   st[12] magic 0xDE7927AA
+///   st[13] MAC-clock readback (v15/fw10: 0x820e3000 after the guarded
+///          0x100 store — 0x100 = write+read work; 0 = reads gated or
+///          the store missed; a trap instead parks in the mailbox record)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -185,6 +201,9 @@ const STEP_CR9: u32 = 0x08;
 const STEP_DISARMED: u32 = 0x09;
 const STEP_CR8: u32 = 0x0a;
 const STEP_LOOP: u32 = 0x0b;
+const STEP_MAC_PRE: u32 = 0x0c; // about to store 0x820e3000 (guarded)
+const STEP_MAC_POST: u32 = 0x0d; // store returned; about to read back
+const STEP_MAC_RD: u32 = 0x0e; // readback done
 
 // --- WF register addresses (hardware-confirmed MT6639 map, exp199/exp202;
 // transcribed 1:1 from the pump-era proven capture sequence) ---
@@ -228,17 +247,26 @@ const DFE_CTRL_EN: u32 = 1 << 1; // FULL write: FREEZE/PAIR_HOLD must clear
 const DFE_LANE_DEFAULT: u32 = 0x0302_0100;
 const CAPTRIG_CFG_CAPTURE: u32 = 0x10; // SEL_CAPTURE (bit0 STALLS, exp268)
 const CAPTRIG_ARMED: u32 = 0x0409_0100; // [26]|[19]|[16]|[8] full write
-                                        // BN_CLK0/1 full write. v10-v13 used the mt7922-style
-                                        // gates 0x3840 + capture bit25 (0x02003840); the engine
-                                        // then stalled (3/4 fires) or free-ran (1/4) — never a
-                                        // clean bounded capture. v14 (fw0z) tests the MT7996-WM-
-                                        // value hypothesis: the w1700k reference says the WM PHY
-                                        // helper keeps 0x01b60000 in these registers — 0x01b63840
-                                        // = that value + gates + capture bit. If the beat clock
-                                        // was the missing piece, the engine becomes deterministic
-                                        // (busy clears, CR9 bounded).
-const BN_CLK_GATES_CAPTURE: u32 = 0x01b6_3840;
+                                        // BN_CLK0/1 write value. ROM RE (fw10 prep, sites
+                                        // 0x84278a/0x8427a8): the ROM services RMW these
+                                        // registers as "keep [31:24], optionally set bit10"
+                                        // — the mt7922-style low gates (0x3840) are NOT part
+                                        // of the MT6639 pattern. Timeline correlation: v8
+                                        // (bit25 only, no low bits) LANDED captures; v10-v14
+                                        // (full writes 0x02003840/0x01b63840 WITH low bits)
+                                        // stalled 4/5. v15 reverts to the v8-proven bit25
+                                        // value (0x02000000 = capture bit inside [31:24]).
+const BN_CLK_GATES_CAPTURE: u32 = 0x0200_0000;
 const POLL_TIMEOUT: u32 = 2_000_000; // pump OP_PCOUNT tos
+                                     // fw10 (v15): the MAC-clock page. The "0x820e3000 store traps" conclusion
+                                     // (fw0v, from v9's death) was an INFERENCE invalidated by the grant-gating
+                                     // discovery (fw0x/fw0y: v9's markers were dropped, not proof of death) —
+                                     // and the ROM's MACCLK cluster (66 LUI sites, 0x82a0c0+) does direct
+                                     // lw/sw RMW on 0x820e3xxx registers, so the page is normally addressable.
+                                     // mt7922-sdr's receive-only MAC-clock op (0x820e3000 |= 0x100) is the
+                                     // tap-feed candidate; v15 probes it guarded (step stamps + one readback).
+const MAC_CLK0: *mut u32 = 0x820e_3000 as *mut u32;
+const MAC_CLK_RXONLY: u32 = 0x100;
 
 static mut HB: u32 = 0;
 
@@ -346,7 +374,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_000E); // generation v12
+    stw(6, 0x2000_0010); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -388,6 +416,12 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(DFE_LANE, DFE_LANE_DEFAULT);
     wr(CAPTRIG, CAPTRIG_ARMED); // ONE full write of the armed value
     wr(CAPTRIG_EVT, 0);
+    // fw11 (v16): the receive-only MAC-clock op INSIDE priming — mt7922-
+    // sdr places 0x820e3000 |= 0x100 right before the capture trigger
+    // (fw10 proved the page is wm0-writable AND readable: the guarded
+    // post-disarm probe read back exactly 0x100). v15 wrote it after the
+    // disarm — too late to feed the engine; here it precedes TRIGGER.
+    wr(MAC_CLK0, MAC_CLK_RXONLY);
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
@@ -453,6 +487,17 @@ pub unsafe extern "C" fn _start() -> ! {
     // reads keep working (fw0s-era behavior, grant-free).
     wr(ROUTE_GRANT_B, 0);
 
+    // fw10 (v15): guarded MAC-clock probe — AFTER the grant release, so
+    // even if the store/read traps, the living block persists (window is
+    // normal SYSRAM again) and the mailbox records cause+epc+step. The
+    // readback is cached and re-stamped every pass (st[13]).
+    mb(0, STEP_MAC_PRE);
+    wr(MAC_CLK0, MAC_CLK_RXONLY);
+    mb(0, STEP_MAC_POST);
+    let mac_rd = MAC_CLK0.read_volatile();
+    mb(0, STEP_MAC_RD);
+    stw(13, mac_rd);
+
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
     // HB/magic) and re-reads CR9/CR0. After the disarm the engine is
@@ -469,11 +514,12 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_000E);
+        stw(6, 0x2000_0010);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
         stw(12, 0xDE79_27AA);
+        stw(13, mac_rd);
         // Spin delay (~2^20 iterations) instead of `wfi`: with no
         // interrupt sources wired in FW-0 a wfi would park the core and
         // freeze the heartbeat, making liveness unobservable from the

@@ -156,20 +156,29 @@ interrupt (MSIP, masked in v7 — FW-1 = unmask + service), BAR≥0x98000
 unmapped, power reset does not clear the SYSRAM window, ROM-call
 clobber hazard. **FW-2a landed (fw0t–fw0v, 2026-12-28)**: wm0-native
 priming captures under open firmware — the pump sequence transcribed to
-native RISC-V fills the window with I/Q words; TRIGGER = continuous
-stream, CR0=IDLE disarms (frozen-snapshot capture works today); the tap
-is still a DC idle constant (0x820e3000 MAC-clock op traps from the WM
-core; mailbox dead slots pair-aliased — both banked in quirks).
+native RISC-V fills the window with I/Q words; CR0=IDLE disarms.
 **FW-2c closed (fw2c probes, 2026-12-28)**: no A-die SPI bridge on
 MT6639 (dead zero at the mt7922 address, radio idle AND under load);
 HIF L2 remap dead; `0x83/0x88` host-blind by every path — **wm0-owned
 priming is the only path** (proven working). Win: ICAP directly
-host-readable (CR0 @ `0x0b3090` = `0x400`). The live-RF wall is now
-precisely the analog side (tune/gain/feed) inside the vendor WM's
-encrypted code; remaining lead = ROM API-table RE (`0x825368` family)
-for an on-chip RF service. Next: FW-1 (wm0 services the SW-interrupt
-command path). An open minimal responder image can boot under the
-stock driver:
+host-readable (CR0 @ `0x0b3090` = `0x400`).
+**THE TAP FEED OPENED (fw10–fw12, 2026-12-28/29)**: the missing power
+was mt7922-sdr's receive-only MAC-clock op (`0x820e3000 |= 0x100`)
+inside priming — the old "store traps" claim was a false inference
+(v9 was never proven dead; fw10's guarded probe read back exactly
+0x100). fw11/fw12: **bounded deterministic captures** (poll clears,
+CR9 = 0x3fc ×2 fires = the pump-era end value, zero free-run) with
+**time-varying tap data** (uniq 440/512; lag-1 autocorr ~0.6; I/Q
+uncorrelated; std ~11 counts = the ADC noise floor of an untuned front
+end). The ROM API table is mapped (tools/rom_api_scan.py: 107/997
+entries — BN_CLK/MACCLK/CSD/FLT0/ICAP clusters; the ROM RMWs BN_CLK0/1
+as "keep [31:24], set bit10" and does direct lw/sw on 0x820e3xxx).
+Remaining to signal: **tuning** (no bridge — association-driven channels
+via FW-1, or synth-register RE), **gain** (CSD blocks 0x83000000+,
+ROM field-insert service confirms the space), **rate sweeps** (the
+bounded engine makes RATE0-m timing meaningful again). Next: FW-1 (wm0
+services the SW-interrupt command path). An open minimal responder
+image can boot under the stock driver:
 
 - Implement the command subset in protocol.md §6: power control, patch
   semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,

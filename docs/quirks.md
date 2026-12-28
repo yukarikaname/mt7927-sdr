@@ -382,21 +382,27 @@
   stores" was pump context before its own route setup. Diagnostic
   layout under wm0: one-shot diagnostics → stride-8 mailbox slots
   (0x004083c0+8k); living block → 0x00417740 after grant release.
-- **The capture engine is non-deterministic across boots; the BN_CLK
-  knob battery is exhausted under wm0 (fw0w/x/y/z).** fw0v (v10): busy
-  cleared at CR9=11, then free-run to ADDR0_END (CR9=1024). fw0w/fw0x/
-  fw0y/fw0z (v11-v14, same capture code): busy NEVER cleared (poll
-  timeout), CR9 stayed 0 — stuck without writing a beat; window content
-  = boot-residue (stale stream constants or random SYSRAM garbage — the
-  reset's clearing behavior is itself inconsistent). Four stalls vs one
-  free-run vs ZERO clean bounded captures under wm0. BN_CLK0/1 full
-  writes tested: bit25-only (degenerate RMW), 0x02003840 (mt7922 gates
-  + capture), 0x01b63840 (MT7996-WM value 0x01b60000 + gates + capture,
-  fw0z) — none stabilized it. The engine needs the vendor WM's full PHY
-  init (encrypted domain), not a register value. Treat any fire's
-  window content as unreliable without a generation stamp + CR9 sanity
-  check (wm0 stamps CR9 into mailbox slot 1 — check it before reading);
-  CR8 reads 0 under wm0 (matches the documented vendor value).
+- **The capture engine's missing power was the MAC clock — SOLVED
+  (fw10–fw12, 2026-12-28/29).** Without it, engine behavior was
+  boot-random: fw0v free-ran to ADDR0_END (CR9=1024); fw0w/x/y/z
+  stalled (busy never cleared, CR9=0, zero beats) — 4 stalls vs 1
+  free-run, and no BN_CLK value stabilized it (bit25-only, 0x02003840,
+  0x01b63840 all stall or free-run; the ROM RMWs BN_CLK0/1 as "keep
+  [31:24], set bit10" — the mt7922 low gates 0x3840 are not part of
+  the MT6639 pattern). **The unlock: mt7922-sdr's receive-only MAC-clock
+  op (0x820e3000 |= 0x100) INSIDE priming** (after CAPTRIG arm, before
+  TRIGGER). fw11/fw12: bounded deterministic captures — poll clears,
+  **CR9 = 0x3fc = 1020 exactly (×2 fires, the pump-era end value)**,
+  zero free-run — and the tap finally carries **time-varying data**
+  (uniq 440/512; lag-1 autocorr ~0.6 decaying to 0; I/Q uncorrelated;
+  std ~11 counts = the ADC noise floor of an untuned front end). The
+  old "0x820e3000 store traps" claim (fw0v, inferred from v9's death)
+  was WRONG — v9 was never proven dead (its markers were grant-gating
+  drops); fw10's guarded probe read back exactly 0x100 (write + read
+  both work). The ROM's MACCLK cluster (66 LUI sites, 0x82a0c0+) does
+  direct lw/sw RMW on 0x820e3xxx — the page is normally addressable.
+  Still true: check the mailbox CR9 stamp (slot 1, |0x40000000 =
+  timeout) before trusting any fire's window content.
 
 ## Limitations (as shipped)
 

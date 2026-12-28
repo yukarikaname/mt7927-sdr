@@ -342,6 +342,40 @@ reference-comparison table in `docs/roadmap.md`).
   EXEC.IT imm scrambling), and disassemble one MACCLK entry to learn
   the 0x820e3 access pattern.
 
+- **fw10–fw12 (2026-12-28/29): THE TAP FEED OPENED — bounded
+  deterministic captures with real analog data, under open firmware.**
+  ROM RE first (tools/rom_api_scan.py map → LUI-site localization):
+  the ROM's MACCLK cluster (66 sites, 0x82a0c0+) does **direct lw/sw
+  RMW on 0x820e3xxx registers** — the page is normally addressable, and
+  the old "0x820e3000 store traps" conclusion (fw0v, inferred from v9's
+  death) was an INFERENCE invalidated by the grant-gating discovery
+  (fw0x/fw0y: v9's markers were dropped, v9 was never proven dead). The
+  BN_CLK sites (0x84278a/0x8427a8) showed the ROM RMWs BN_CLK0/1 as
+  "keep [31:24], set bit10" — the mt7922-style low gates (0x3840) are
+  not part of the MT6639 pattern.
+
+  | fire | change | result |
+  |:--|:--|:--|
+  | fw10 (v15) | BN_CLK back to bit25-only + guarded MAC-clock probe AFTER disarm | **st[13] = 0x100 — the store succeeded and the readback returned exactly what was written**: 0x820e3000 is wm0-writable AND readable. Engine still stalled (CR9=0, stall #5) — the low-bit hypothesis died too (bit25-only stalls as well). |
+  | fw11 (v16) | MAC-clock op MOVED INTO priming (mt7922-sdr's position: after CAPTRIG arm, before TRIGGER) | **FIRST BOUNDED DETERMINISTIC CAPTURE**: poll cleared, **CR9a = CR9b = 0x3fc = 1020** (stops at ADDR0_END, zero movement in the delay — no free-run), and the window head showed **per-beat VARYING words** — the first time-varying tap data ever under wm0 (all prior fires: constant DC pairs). |
+  | fw12 | v16 re-fire + full 512-word window dump | **Reproduced**: CR9=0x3fc again (deterministic ×2), MAC clock persisted (st[13]=0x100), **uniq=440/512** (DC-idle would be ~2). Structure: both 16-bit halves vary around a common DC center (~0x3fd0), std ≈ 11 counts (0.02% FS), **lag-1 autocorrelation +0.65/+0.58 decaying to ~0 by lag 3–4, I/Q cross-correlation −0.015** = independent-channel band-limited noise = **the ADC noise floor of an untuned front end**. |
+
+  **What this means:** the roadmap's "the tap feed opens only inside
+  the WM's own (encrypted) capture path" is FALSIFIED — the missing
+  ingredient was mt7922-sdr's receive-only MAC-clock op (0x820e3000 |=
+  0x100) inside priming, which the pump-era knob battery never tested
+  (0x820e3000 was not on its list) and the false trap conclusion kept
+  out of reach. The pump-era bounded-capture end value (CR9 = 0x3fc,
+  exp260) is exactly reproduced. What is NOT yet there: signal. The
+  noise-floor-level data is expected — no tuning (no bridge on MT6639;
+  the synth state is default), no gain control applied, input at
+  default state. Capabilities now within reach: **gain** (CSD blocks
+  0x83000000+chain<<16 — the ROM field-insert service at 0x830001ac
+  confirms the space; WM-context writes work), **rate sweeps** (the
+  bounded engine makes RATE0-m timing meaningful again), **tuning**
+  (the hard one — no bridge; candidates: association-driven channels
+  via FW-1, or synth-register RE).
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
