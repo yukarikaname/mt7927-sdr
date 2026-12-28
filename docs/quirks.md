@@ -382,16 +382,21 @@
   stores" was pump context before its own route setup. Diagnostic
   layout under wm0: one-shot diagnostics → stride-8 mailbox slots
   (0x004083c0+8k); living block → 0x00417740 after grant release.
-- **The capture engine is non-deterministic across boots (fw0w/x/y).**
-  fw0v (v10): busy cleared at CR9=11, then free-run to ADDR0_END
-  (CR9=1024). fw0w/fw0x/fw0y (v11-v13, same capture code): busy NEVER
-  cleared (poll timeout), CR9 stayed 0 — stuck without writing a beat;
-  window content = boot-residue (stale stream constants or random
-  SYSRAM garbage — the reset's clearing behavior is itself
-  inconsistent). Three stalls vs one free-run; BN_CLK full write
-  0x02003840 did not stabilize it. Treat any fire's window content as
-  unreliable without a generation stamp + CR9 sanity check; CR8 reads
-  0 under wm0 (matches the documented vendor value).
+- **The capture engine is non-deterministic across boots; the BN_CLK
+  knob battery is exhausted under wm0 (fw0w/x/y/z).** fw0v (v10): busy
+  cleared at CR9=11, then free-run to ADDR0_END (CR9=1024). fw0w/fw0x/
+  fw0y/fw0z (v11-v14, same capture code): busy NEVER cleared (poll
+  timeout), CR9 stayed 0 — stuck without writing a beat; window content
+  = boot-residue (stale stream constants or random SYSRAM garbage — the
+  reset's clearing behavior is itself inconsistent). Four stalls vs one
+  free-run vs ZERO clean bounded captures under wm0. BN_CLK0/1 full
+  writes tested: bit25-only (degenerate RMW), 0x02003840 (mt7922 gates
+  + capture), 0x01b63840 (MT7996-WM value 0x01b60000 + gates + capture,
+  fw0z) — none stabilized it. The engine needs the vendor WM's full PHY
+  init (encrypted domain), not a register value. Treat any fire's
+  window content as unreliable without a generation stamp + CR9 sanity
+  check (wm0 stamps CR9 into mailbox slot 1 — check it before reading);
+  CR8 reads 0 under wm0 (matches the documented vendor value).
 
 ## Limitations (as shipped)
 

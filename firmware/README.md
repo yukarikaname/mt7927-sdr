@@ -304,6 +304,21 @@ reference-comparison table in `docs/roadmap.md`).
   stall (CR9a=0 + poll timeout; window = random boot garbage) — 3
   stalls vs 1 free-run across fw0v–fw0y.
 
+- **fw0z (2026-12-28): the BN_CLK knob battery is exhausted under wm0;
+  the engine needs the vendor WM's PHY init, not a register value.**
+  v14 tested the MT7996-WM-value hypothesis (BN_CLK0/1 = 0x01b63840 =
+  the w1700k reference's 0x01b60000 + gates + capture bit, replacing the
+  mt7922-style 0x02003840): the engine stalled for the fourth
+  consecutive fire (busy never cleared, CR9=0, window = random boot
+  garbage). Tally under wm0: **4 stalls, 1 free-run (fw0v), 0 clean
+  bounded captures** — the pump-era bounded captures all ran with the
+  vendor WM alive. The same fire re-validated the v13/v14 diagnostic
+  stack (living block clean, gen 0x2000000E, HB ticking, grant release
+  working). Remaining leads for the analog wall, in order: ROM API-table
+  RE (0x825368 family — on-chip RF/clock services wm0 could call),
+  interrupt-context observation (FW-1), or accepting the free-run mode
+  (1/5 odds) for snapshot captures with CR9 sanity checks.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

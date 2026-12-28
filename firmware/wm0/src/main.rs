@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v13).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v14).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -20,6 +20,11 @@
 //! block rewritten every pass, host still read stale residue; fw0s's v7
 //! markers landed clean with no route primed). Releasing returns the
 //! window to normal SYSRAM so the living block lands.
+//! v14 (fw0z): BN_CLK0/1 = 0x01b63840 (MT7996-WM value 0x01b60000 +
+//! gates + capture bit) instead of the mt7922-style 0x02003840 — tests
+//! whether the missing beat-clock gates caused the engine stalls
+//! (3/4 fires) / free-runs (1/4). Single variable; everything else
+//! identical to v13.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -223,11 +228,16 @@ const DFE_CTRL_EN: u32 = 1 << 1; // FULL write: FREEZE/PAIR_HOLD must clear
 const DFE_LANE_DEFAULT: u32 = 0x0302_0100;
 const CAPTRIG_CFG_CAPTURE: u32 = 0x10; // SEL_CAPTURE (bit0 STALLS, exp268)
 const CAPTRIG_ARMED: u32 = 0x0409_0100; // [26]|[19]|[16]|[8] full write
-                                        // BN_CLK0/1 full write (v10): mt7922 chain-clock gates 0x3840 + capture
-                                        // bit25. The pump-era RMW (|= bit25) degenerated to bit25-only under
-                                        // read-0; the vendor WM kept 0x01b60000-class state there. Boundedness
-                                        // hypothesis: the missing gates let the engine strobe free after TRIGGER.
-const BN_CLK_GATES_CAPTURE: u32 = 0x0200_3840;
+                                        // BN_CLK0/1 full write. v10-v13 used the mt7922-style
+                                        // gates 0x3840 + capture bit25 (0x02003840); the engine
+                                        // then stalled (3/4 fires) or free-ran (1/4) — never a
+                                        // clean bounded capture. v14 (fw0z) tests the MT7996-WM-
+                                        // value hypothesis: the w1700k reference says the WM PHY
+                                        // helper keeps 0x01b60000 in these registers — 0x01b63840
+                                        // = that value + gates + capture bit. If the beat clock
+                                        // was the missing piece, the engine becomes deterministic
+                                        // (busy clears, CR9 bounded).
+const BN_CLK_GATES_CAPTURE: u32 = 0x01b6_3840;
 const POLL_TIMEOUT: u32 = 2_000_000; // pump OP_PCOUNT tos
 
 static mut HB: u32 = 0;
@@ -336,7 +346,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_000D); // generation v12
+    stw(6, 0x2000_000E); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -459,7 +469,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_000D);
+        stw(6, 0x2000_000E);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
