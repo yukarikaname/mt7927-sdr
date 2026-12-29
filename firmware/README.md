@@ -505,6 +505,24 @@ reference-comparison table in `docs/roadmap.md`).
   export path. **The pool-landing recipe itself is proven: FW-3's
   routing unlock is real.**
 
+- **Odd-region blanking RESOLVED (iq_format.h, no fire needed).** The
+  beat is the ICAP writer's 128-bit unit: four sample words w0..w3, low
+  half (w0,w1) = **path 0**, high half (w2,w3) = **path 1** — and
+  "path 0/1 are the first/second ACTIVE RX stream … with a single-chain
+  mask path 1 is all zero" (iq_format.h:50,57-58). The window pages
+  split the halves: page 0 (0x414000) = beats 0-511 LOW (path 0), page
+  1 (0x415000) = beats 0-511 HIGH (path 1), page 2/3 = beats 512-1023
+  low/high. So regions k=0/k=2 (even) = path-0 pages (data) and k=1/k=3
+  (odd) = path-1 pages — **all zero under wm0's single-chain mask
+  (DFE_MODE=DOMAIN0), exactly as observed**. Not a route bug, not the
+  CSD writes: the beat structure. Even-region captures already carry
+  the full path-0 stream; the odd pages would fill only with a
+  dual-chain mask (two active RX streams) or the 64->128 packer (which
+  packs path 0's t..t+3 into w0..w3, doubling samples per beat — a
+  future coverage/rate option, not a gap). The fw0u free-run odd-region
+  "stream data" was a different (continuous, unbounded) engine state —
+  a historical anomaly, superseded by the bounded-mode resolution.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

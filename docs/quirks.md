@@ -408,16 +408,8 @@
   (fw13–fw19, 2026-12-29, six fires).** The mt7922-sdr gain template
   (+0xc4 RXGAIN force, +0x108 RFDGC, +0x150, +0xd0) reaches the capture
   path (writes land; the CSD space is live for wm0) but:
-  1. **REFRAMED by fw20: the "first mid-stream CSD write blanks the
-     next capture" was ODD-REGION blanking, not CSD.** fw20 (four
-     bounded captures, NO CSD writes) reproduced the all-zero k=1 and
-     k=3 captures — the blank follows the REGION POSITION (odd k:
-     window 0x415000/0x417000), not the CSD write. fw14–18's k=1
-     "CSD blank" was an odd-region capture that happened to follow a
-     CSD write. **Even regions (k=0, k=2) carry data in every fire** —
-     multi-region work must use even regions until the odd-region
-     mechanism (route mapping? engine addressing?) is found. The
-     settling/chain/value theories were all chasing the wrong variable.
+  1. **REFRAMED by fw20, then RESOLVED by iq_format.h: the "first mid-stream CSD write blanks the next capture" was ODD-REGION blanking = PATH 1, not CSD.**
+      fw20 (four bounded captures, NO CSD writes) reproduced the all-zero k=1/k=3 captures. The mechanism (iq_format.h:45-58,76-82): a beat is the ICAP writer's 128-bit unit — w0,w1 (low half) = **path 0**, w2,w3 (high half) = **path 1** — and "path 0/1 are the first/second ACTIVE RX stream; with a single-chain mask path 1 is all zero." The window pages split the halves: 0x414000 = beats 0-511 LOW (path 0), 0x415000 = beats 0-511 HIGH (path 1), 0x416000/0x417000 = beats 512-1023 low/high. So regions k=0/k=2 (even) = path-0 pages (data); k=1/k=3 (odd) = path-1 pages — **all zero under wm0's single-chain DFE_MODE=DOMAIN0**. Not a route bug, not CSD: the beat structure. Even regions carry the full path-0 stream; the odd pages fill only with a dual-chain mask or the 64->128 packer (path 0 t..t+3 in w0..w3, doubling samples/beat — a future coverage option). The settling/chain/value theories were chasing the wrong variable.
   2. The SECOND write sequence (0→force) yields coarse quantized data
      (uniq 84–88, zero dropouts) or wide+dropouty (LPF=9: uniq 506,
      136/102 dropouts). **The uniq-84 coarse state = real ATTENUATION:
