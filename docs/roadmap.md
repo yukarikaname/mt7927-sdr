@@ -57,7 +57,7 @@ whole WiFi MAC/PHY.
    reachable only via an open firmware (medium term) or a kernel/driver
    change (nl80211 testmode is disabled: `CONFIG_NL80211_TESTMODE` not
    set on the lab kernel).
-2. **Continuous streaming — pool route VERIFIED under open firmware (fw21, 2026-12-29); format decode + WFDMA export remain.**
+2. **Continuous streaming — pool route VERIFIED (fw21); format decoded; WFDMA export CLOSED (fw37–fw50: MCU TX rings consume but never deliver to host rings on MT6639 — the vendor event path is patch-internal).**
    The exp263-era "pool route BLOCKED" was a VENDOR-WM finding: under
    the vendor WM the 64 KiB WF_UMAC_SYSRAM pool (rawbar 0x070000–0x07ffff)
    is live WM data, so an ICAP0 ring would clobber it. **Under wm0 (open
@@ -74,9 +74,25 @@ whole WiFi MAC/PHY.
    MT6639 and wm0 REACHES it (fw35 host survey: INFO 0xBC001008 = 8 TX
    / 16 RX rings + PDA; fw36 wm0-side probe: identical INFO, rings in
    reset — vendor-only config — and GLO_CFG shows the driver's TX/RX
-   DMA EN live during fires, so host RX0 is ready).** Remaining FW-3:
-   the fw37 TX0 publish attempt (ring config + descriptor + DIDX /
-   host-RX0-cursor observation).
+   DMA EN live during fires, so host RX0 is ready).** **FW-3 verdict
+   (fw37–fw50, 14 fires): the WFDMA export path is DEAD on MT6639.**
+   MCU_DMA0 TX publishes CONSUME cleanly (DDONE-gated: w1 bit15 must
+   be clear; RST_DTX_PTR resets DIDX not CIDX; re-publish works
+   1→1→1) but the delivery reaches NO host ring — full pre/post
+   scans, the RX6 cpu_idx poke (0x1ff, confirmed from the MCU view),
+   and a vendor-format descriptor refill of RX6 slots 7–15 (phys
+   writes) all left RX6 DIDX frozen. The vendor ground truth sealed
+   it: with the vendor stack live and delivering 171 events (RX6
+   DIDX=0xab), MCU TX6 sits at CIDX=0 — **the vendor's MCU→host
+   path is the patch's internal forwarding (WM→patch→RX6), not
+   MCU_DMA0**. Unlike MT7996 (w1700k measured TX0→RX0 at 1.4 GB/s),
+   MT6639's MCU_DMA0 TX rings have no host delivery route. Remaining
+   export routes: (a) host-side rawbar polling of the ICAP window
+   (works today — every fire's k=0 capture; rate-limited, not
+   streaming), (b) dynamic RE of the WM→patch event interface (the
+   vendor's real path; FW-1-adjacent cost). Also blocked: any
+   ifup-dependent refill — the probe loops on a 0x2002d timeout
+   under wm0, the netdev never reaches "ready".
    Ring-mode host reads still alias while CR0.EN=1 (documented hazard) —
    the bounded trigger→disarm→read cycle avoids it.
 3. **Capture timing / strong signals — RULED OUT as the blocker.**

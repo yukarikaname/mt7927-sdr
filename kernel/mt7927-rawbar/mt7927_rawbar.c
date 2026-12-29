@@ -60,7 +60,9 @@
  *           (0x088380-0x0883df = BEACON2+224..255), or the ring-surgery
  *           doorbell blocks (0x0d4300-0x0d430f DATA0 TX ring,
  *           0x0d43f0-0x0d43ff WM TX ring — cpu_idx/dma_idx words the
- *           driver itself writes; see docs/hardware.md)
+ *           driver itself writes; see docs/hardware.md), the RX6 MCU
+ *           event ring (0x0d4560-0x0d456f, fw49's refill simulation),
+ *           and the WFDMA0 reset/INT/prefetch words below
  *   physcfg write "0x<lo> 0x<hi>" (hex, page-aligned lo, <= 1 MiB) ->
  *           memremap a host-RAM window for the ring-surgery descriptor
  *           buffer; replaces any previous mapping. Disabled by default.
@@ -194,6 +196,15 @@
  * mt7925/mt7928 — mt7927 skips the RX reset). */
 #define WIN_WFDMA_RST_DTX 0x0d420cu
 #define WIN_WFDMA_RST_DRX 0x0d4280u
+/* fw49: the RX6 (MCU WM event) ring registers 0xd4560-0xd456f
+ * (desc_base/ring_size/cpu_idx/dma_idx). The driver's own rx-refill
+ * writes cpu_idx (the descriptor-ready doorbell) and ring-reset writes
+ * dma_idx, so host writes here are driver-proven. The fire pokes
+ * cpu_idx to simulate the refill that never runs under wm0 (the probe
+ * loops on a 0x2002d timeout, the device never reaches "ready", and
+ * RX6 keeps its vendor-era cpu_idx=6/dma_idx=7 residue). */
+#define WIN_WFDMA_RX6_LO 0x0d4560u
+#define WIN_WFDMA_RX6_HI 0x0d456fu
 /* exp195: full driver dma_enable replication (ring surgery v4) — every
  * word below is a driver-proven write target (probe-time / irq-time /
  * reset-time): HOST_INT_STA (0xd4200, W1C ack), HOST_INT_ENA (0xd4204),
@@ -443,6 +454,7 @@ static ssize_t wr_write(struct file *f, const char __user *buf, size_t len,
 	      (addr >= WIN_RING_WR_DATA0_LO && addr <= WIN_RING_WR_DATA0_HI) ||
 	      (addr >= WIN_RING_WR_WM_LO && addr <= WIN_RING_WR_WM_HI) ||
 	      addr == WIN_WFDMA_RST_DTX || addr == WIN_WFDMA_RST_DRX ||
+	      (addr >= WIN_WFDMA_RX6_LO && addr <= WIN_WFDMA_RX6_HI) ||
 	      (addr >= WIN_WFDMA_INT_LO && addr <= WIN_WFDMA_INT_HI) ||
 	      addr == WIN_WFDMA_PRI_DLY ||
 	      (addr >= WIN_WFDMA_RING_EXT_LO &&

@@ -641,6 +641,44 @@
   if the WM core cannot reach it, TX0 publishing is impossible from
   both sides.
 
+- **MCU_DMA0 TX publishes consume but never deliver on MT6639 — the
+  vendor event path is patch-internal (fw37–fw50, 2026-12-29).** The
+  fw35 bullet's consequence resolved in stages: wm0 reaches 0x54
+  (fw36), TX6 publishing consumes cleanly (fw39-41, fw46-50) — but the
+  delivery reaches NO host WFDMA0 RX ring (fw41 full scan, fw49
+  cpu_idx poke, fw50 vendor-format descriptor refill: RX6 DIDX frozen
+  at 7, slot memory untouched). The vendor ground truth sealed it:
+  with the vendor stack live and delivering 171 events (RX6
+  DIDX=0xab), MCU TX6 sits at CIDX=0 — the vendor's MCU→host path is
+  the patch's internal forwarding (WM→patch→RX6, encrypted domain),
+  NOT MCU_DMA0 TX. The MT7996 TX0→RX0 model does not transfer.
+  Sub-quirks banked along the way:
+  - **DDONE gates consumption**: a publish whose w1 arrives with
+    bit31 set is skipped silently (TX_BUSY wedges, DIDX=0, INT_STA
+    clean — the fw37/fw43-45 signature). The engine sets bit31 on
+    completion; the patch's pre-baked 0xc0400000 descriptors are
+    completed-never-cleared residue.
+  - **RST_DTX_PTR resets DIDX, not CIDX**: a same-value CIDX write
+    still fires when DIDX=0; re-publish after consumption works
+    (1→1→1; one anomalous stall never reproduced).
+  - **The netdev never reaches "ready" under wm0**: the probe loops
+    on a 0x2002d timeout (~3.1 s cycles, patch reload each time);
+    `ip link up` fails, so any driver-refill-dependent plan (RX ring
+    arming via ifup) is impossible during fires.
+  - **Host RX6 pointers keep vendor-era residue across fires**
+    (CIDX=6/DIDX=7): the driver configures BASE/CNT but never
+    refills; the live descriptor format is w0=buffer DMA addr,
+    w1=0x06c00000, w2/w3=0 (vendor probe).
+  - **wm0 spin timing at boot clock**: 1<<26 spins ≈ 10-20 s (the
+    publish delay); 1<<27 ≈ 40-50 s overshoots fire read windows
+    (fw48 caught wm0 mid-delay at T~34 s).
+  - **Host RX6 MCU view** (0x7c024560-6c): live mirror of the host
+    WFDMA0 RX6 registers, readable (and writable?) from the WM core —
+    the only WM-side window onto host ring state.
+  - rawbar's wr allowlist now covers the RX6 ring block
+    (0x0d4560-0x0d456f, fw49) — cpu_idx pokes stick and are visible
+    from the MCU view.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

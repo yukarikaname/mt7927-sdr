@@ -211,6 +211,103 @@
 //! st[97] (FW-1) + st[107] (DMA0). Expected: st[98]=0xBC001008,
 //! st[100]=0x1010b870, st[101..104]=0/0x200/0/0, st[106]=MEM_DMA INFO.
 //! A hang at 61 => 0x54 is host-only => export closed from both sides.
+//! v40 (fw37): the TX0 publish test — fw36 proved wm0 reaches DMA0,
+//! so configure the MCU-side TX0 ring (RST_DTX_PTR bit0; BASE = the
+//! vendor ULM2 descriptor area 0x0223fd40; CNT = 8) and publish one
+//! descriptor (w0 = pool 0xe0400000, w1 hi = LS0|64, fence w,w, CIDX=1),
+//! then read DIDX x3 (0->1 = consumed+delivered) + every readback
+//! (BASE/CNT/CIDX/GLO_CFG/INT_STA/EXT_CTRL/RST + descriptor words).
+//! Safety: MCU-side TX0 regs are a separate context from the driver's
+//! host rings (fw36 saw BASE=0 at fire time). Progress st[96] 71..81,
+//! magic st[121]. Known unknowns: BASE/CNT encoding, prefetch (EXT_CTRL
+//! = 0) — a stalled DIDX records the state for iteration.
+//! v41 (fw39): the publish target moves TX0 -> TX ring 6. fw37's TX0
+//! publish stalled (engine fetched, DIDX=0, TX_BUSY=1) because TX0
+//! delivers to host RX0 — which nothing configures. fw38's ring map:
+//! the driver's event ring = host RX6 (MT7927_RXQ_MCU_WM=6,
+//! BASE=0x0b066000, CNT=512, DIDX=7 vendor-era residue); rings pair
+//! symmetrically (TX N -> RX N). v41 configures MCU TX6 (RST_DTX_PTR
+//! bit6; BASE/CNT/CIDX/DIDX @ 0x54000360-36c) and publishes the same
+//! descriptor (pool payload, ULM2 ring). DIDX 0->1 = EXPORT PROVEN.
+//! v42 (fw40): ~4.4 s publish delay (1<<25 spins) + in-boot bracketing
+//! — fw39 proved the MCU side (TX6 DIDX 0->1, TX_BUSY cleared, INT_STA
+//! clean) but host RX6's DIDX=7/CIDX=6 was identical to fw38's
+//! no-delivery boot, so the host-side landing needs a same-boot
+//! before/after baseline: the script reads RX6 at T=2s (pre-publish)
+//! and T=14s (post-publish).
+//! v43 (fw42): fw41's full RX scan showed ZERO host-ring changes across
+//! the publish — the TX6 descriptor consumed + DDONE-completed but
+//! landed NOWHERE on the host. Two probes after the publish block:
+//! (a) dump the MCU patch's own TX6 descriptor ring (0x0226cf00, the
+//! patch configured BASE=0x0226cf00 CNT=0x40 pre-publish; wm0 only
+//! redirected the BASE register, the memory survives) -> st[122..153]:
+//! the working-descriptor format reference; (b) probe the host-RX6 MCU
+//! view (0x7c024560-6c — mcu_dma.h's MT7996 "MCU view 0x7c024500" for
+//! host RX0; the patch's 7 RX6 events may have arrived through this
+//! view directly) -> st[155..158]. Magics st[154]/st[159].
+//! v44 (fw43): the two-suspect publish. fw42's dump = the Rosetta
+//! Stone: the patch's working TX6 descriptors carry w1 = 0xc0400000
+//! (LOW halfword ZERO) + ULM2 payloads; ours had a dirty w1 low
+//! halfword (0xc16a residue) and a pool payload — and fw41 proved the
+//! publish lands in NO host RX ring despite DDONE completion. v44:
+//! desc0 = pool + clean w1, desc1 = ULM2 scratch (0x0223fe00) + clean
+//! w1, both published (CIDX=2); the host RX6 MCU view is read BEFORE
+//! (st[157..160]) and AFTER (st[161..164]) — wm0 observes the landing
+//! itself (RX6 DIDX delta = delivered count). The fw40 delay is dropped
+//! (no script timing needed). Magic st[165] = view bracket.
+//! v45 (fw44): fw43 REGRESSED (CIDX=2 at once + no delay -> DIDX=0,
+//! TX_BUSY=1, the fw37 stall signature) — two variables changed at once.
+//! v45 restores the 4.4 s delay (the MCU patch configures TX6 at T~2 s;
+//! an early publish races its TX-engine init) and STAGES the publish:
+//! desc0 (pool + clean w1) with CIDX=1, read DIDX; then desc1 (ULM2 +
+//! clean w1) with CIDX=2, read DIDX x2. DIDX 1->2 = clean w1 and
+//! staged CIDX both fine (fw43's stall was the race); 1->1 = the second
+//! publish needs a re-arm; 0 = the delay or clean w1 broke consumption.
+//! v46 (fw45): fw44 REGRESSED TOO (delay restored + staged, still
+//! DIDX=0/TX_BUSY=1) — the delay is exonerated; the only remaining
+//! delta vs the consuming fw39-41 is the w1 LOW halfword: zeroed
+//! ("production format") vs nonzero ULM2 residue (0xc16a/0xc56a). The
+//! production ring's CIDX was 0 — those zero-low descriptors were never
+//! proven consumed. v46: single variable — explicit w1 = 0xc040c16a on
+//! both descriptors, everything else identical to fw44. DIDX 1->2 =
+//! the low halfword must be nonzero (engine quirk); 0 = bisect toward
+//! the exact fw39 sequence (control fire).
+//! v47 (fw46): fw45 stalled TOO — the low halfword is exonerated. The
+//! real pattern across the six fires is w1's BIT 15: fw39-41 consumed
+//! (wrote upper halfword 0x4040, bit15 CLEAR); fw43-45 stalled (wrote
+//! bit15 SET: 0xc0400000 / 0xc040c16a). Bit15 = DDONE — the engine SETS
+//! it on completion (the post-consume readbacks 0xc040c16a/0xc040c56a
+//! are the writeback; the production dump's 0xc0400000 descriptors are
+//! completed-but-never-cleared, explaining their CIDX=0). Publishing
+//! with DDONE set = the engine skips the slot. v47 = four-phase
+//! bisection in one fire: A = the fw40 control (bit15 clear via RMW),
+//! B = +w2/w3 zero, C = +desc1/pattern, D = +staged CIDX=2; pre-reads
+//! (st[166..170]) capture the patch's TX6 state, post-RST DIDX reads
+//! (st[172..174]) verify each reset. A=1 confirms the DDONE hypothesis.
+//! v48 (fw47): CONFIRMED — A/B/C consumed (bit15 clear), fw43-45's
+//! stall was DDONE-already-set. But consumption landed in NO host ring
+//! (view DIDX frozen at 7). New suspect: every fire runs with the netdev
+//! DOWN — if mt76 refills RX rings only when the interface is up, host
+//! RX6 has no DMA-owned descriptors. The script brings wlp10s0 up at
+//! T~4 s; the delay grows to ~8.8 s so the refill precedes the publish.
+//! Three attempts of the proven recipe (settling between) also settle
+//! fw46's Phase D anomaly: 1->1->1 = re-publish fine; 1->0->0 = a
+//! consumed phase does not re-arm.
+//! fw47 result: 1->1->1 (re-publish fine; RST clears DIDX but NOT CIDX
+//! — a same-value CIDX write still fires when DIDX=0), DDONE
+//! writeback proven (st[155]=0xc040c57a, bit15 set post-consume), but
+//! the ifup NEVER RAN — the netdev was not registered 2 s after
+//! modprobe returned. v49 (fw48): the delay grows to ~17.6 s (1<<27)
+//! so the script's netdev poll + ifup + refill reliably precede the
+//! publish; the landing test finally runs.
+//! fw48 result: the ifup can NEVER run — the probe loops on a 0x2002d
+//! timeout (WM never "ready"; the netdev stays down with a random MAC)
+//! and 1<<27 overshot the read window (wm0 still spinning at T~34 s,
+//! st[96]=70 from the pre-delay stamp). v50 (fw49): the delay returns
+//! to 1<<26; the refill lever moves host-side — the script pokes host
+//! RX6's cpu_idx (0x0d4568 = 511, the driver's own refill doorbell)
+//! via the extended rawbar wr allowlist, and per-attempt view DIDX
+//! reads (st[178..180]) attribute any landing.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -389,6 +486,29 @@ const MB: u32 = 0x0040_83c0;
 ///   st[98..106] fw36 (v39) DMA0 probe values (INFO/INT_STA/GLO_CFG/
 ///          TX0 BASE/CNT/CIDX/DIDX/HIF_RST/MEM_DMA INFO)
 ///   st[107] fw36 DMA0-probe magic 0xDE7927AA (one-shot)
+///   st[108..110] fw47 (v48) TX6 DIDX after attempts 1/2/3 of the
+///          proven recipe (bit15 clear; 1->1->1 = re-publish fine,
+///          1->0->0 = a consumed phase does not re-arm)
+///   st[111..117] readbacks: TX6 BASE/CNT/CIDX, GLO_CFG, INT_STA,
+///          TX6_EXT_CTRL, RST_DTX_PTR
+///   st[119]/st[120] desc0 w0/w1 final readback
+///   st[121] fw37 publish magic 0xDE7927AA (one-shot)
+///   st[122..153] fw42 patch TX6 descriptor dump (8 x 4 words)
+///   st[154] fw42 dump magic
+///   st[155]/st[156] desc0 w1 readback after attempts 1/2 (bit15 =
+///          engine DDONE writeback after a consumed attempt)
+///   st[157..160] host RX6 MCU view BEFORE the attempts
+///   st[161..164] host RX6 MCU view AFTER the attempts (DIDX delta
+///          = delivered descriptors — the landing observation)
+///   st[165] view-bracket magic 0xDE7927AA (one-shot)
+///   st[166..169] TX6 pre-reads (BASE/CNT/CIDX/DIDX) — the MCU patch's
+///          state before wm0 touches the ring
+///   st[170] GLO_CFG pre-read (bit1 = TX_BUSY before wm0's first RST?)
+///   st[171] (unused — reserved)
+///   st[172..174] post-RST DIDX (attempts 1/2/3) — each reset's effect
+///   st[175..177] post-RST CIDX (attempts 1/2/3)
+///   st[178..180] host RX6 MCU-view DIDX after attempts 1/2/3 (the
+///          per-attempt landing attribution)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -874,14 +994,18 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0027); // generation v15 (fw32)
+    stw(6, 0x2000_0032); // generation v29 (fw49)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
                // retired v29 SX readbacks [15..19], the sweep values [20..57],
                // progress [58], the trap context [59..66], the buffer magic [67]
-               // and (fw36/v39) the FW-1 probe slots [68..97] + DMA0 slots [98..107].
-    for slot in 15..=107 {
+               // (fw36/v39) the FW-1 probe slots [68..97], DMA0 slots [98..107] and
+               // (fw37/v40) the publish slots [108..121], (fw42/v43) the
+               // patch-descriptor dump [122..154], (fw43+) the RX6-view
+               // bracket [155..165], (fw46/v47) the pre-reads [166..170],
+               // and (fw47/v48) the post-RST DIDX/CIDX [172..177].
+    for slot in 15..=177 {
         stw(slot, 0);
     }
     stw(0, 0x1000_0001); // M1: entered _start
@@ -1172,8 +1296,151 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(96, 61 + k as u32);
         stw(98 + k, (a as *const u32).read_volatile());
     }
-    stw(96, 99);
+    stw(96, 70); // DMA0 probe complete
     stw(107, 0xDE79_27AA); // DMA0-probe magic
+
+    // --- fw39 (v41): TX ring 6 configuration + one-descriptor publish.
+    // fw37 published TX0 and the engine fetched the descriptor (TX_BUSY)
+    // but stalled (DIDX=0): TX0 delivers to host RX0, which NOTHING
+    // configures (fw38's ring map: the driver's event ring = RX qid 6,
+    // MT7927_RXQ_MCU_WM=6, BASE=0x0b066000 CNT=512 — RX0 stays at the
+    // reset default). Rings pair symmetrically (TX N -> RX N), so the
+    // correct target is MCU TX ring 6 (registers 0x54000360-36c), which
+    // delivers to the driver-configured host RX6. Same recipe: reset
+    // pointers (RST_DTX_PTR bit6), BASE = the vendor ULM2 descriptor
+    // area 0x0223fd40 (safe under wm0, non-cacheable), CNT = 8, publish
+    // one descriptor (w0 = pool 0xe0400000 — TX reads the pool directly;
+    // w1 halfword = LS0|64, DDONE clear; fence w,w; CIDX = 1), then
+    // watch DIDX x3. DIDX 0->1 = consumed AND delivered = EXPORT
+    // PROVEN; host RX6's DIDX advancing past the vendor-era residue
+    // (fw38 saw 7) = the host-side confirmation. Read back everything (BASE/CNT/CIDX/GLO_CFG/
+    // INT_STA/EXT_CTRL/RST + the descriptor words). Progress st[96]:
+    // 71 RST, 72 BASE, 73 CNT, 74 desc w0, 75 desc w1, 76 fence,
+    // 77 CIDX, 78..80 DIDX reads, 81 readbacks, 99 done; magic st[121].
+    // Known unknowns: BASE/CNT encoding and whether prefetch matters
+    // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
+    // for the next iteration.
+    // --- fw47 (v48): the IFACE-UP landing test + retry characterization.
+    // fw46 confirmed the DDONE hypothesis: A/B/C consumed (DIDX=1) with
+    // w1 bit15 CLEAR (0x4040 halfword RMW); fw43-45 stalled with bit15
+    // SET. But consumption landed in NO host RX ring (view DIDX frozen
+    // at 7). New suspect: every fire runs with wlp10s0 DOWN — if mt76
+    // refills the RX rings (buffers + ownership) only when the netdev is
+    // up, the host RX6 ring has no DMA-owned descriptors and delivery
+    // silently goes nowhere. The script brings the interface up at
+    // T~4 s; the delay grows to ~8.8 s (1<<26) so the refill precedes
+    // the publish. Three attempts of the proven recipe (settling between
+    // them) also characterize fw46's Phase D anomaly (re-publish after
+    // a consumed phase): attempts 2/3 run regardless, so 1->1->1 =
+    // re-publish fine (D was a one-off), 1->0->0 = a consumed phase
+    // does not re-arm. Progress: 70 pre-reads, 71 view-pre, 72/73/74
+    // attempts 1/2/3, 77 view-post, 80 readbacks, 90 dump, 99 done.
+    // v50 (fw49): the delay returns to 1<<26 — fw48 proved 1<<27
+    // overshoots the script's read window (wm0 was still spinning at
+    // T~34 s; the probe's 0x2002d retry loop also means the netdev
+    // never reaches "ready", so the script's ifup can never succeed).
+    // The refill lever moves to the HOST side: the script pokes host
+    // RX6's cpu_idx (0x0d4568 = 511) via the extended rawbar wr
+    // allowlist, simulating the driver refill that never runs. Per-
+    // attempt view DIDX reads (st[178..180]) attribute any landing to
+    // the attempt that produced it.
+    for _ in 0..(1 << 26) {
+        core::hint::spin_loop();
+    }
+    stw(96, 70);
+    stw(166, (0x5400_0360 as *const u32).read_volatile()); // TX6 pre BASE
+    stw(167, (0x5400_0364 as *const u32).read_volatile()); // pre CNT
+    stw(168, (0x5400_0368 as *const u32).read_volatile()); // pre CIDX
+    stw(169, (0x5400_036c as *const u32).read_volatile()); // pre DIDX
+    stw(170, (0x5400_0208 as *const u32).read_volatile()); // pre GLO_CFG
+    stw(96, 71);
+    stw(157, (0x7c02_4560 as *const u32).read_volatile()); // view BASE
+    stw(158, (0x7c02_4564 as *const u32).read_volatile()); // view CNT
+    stw(159, (0x7c02_4568 as *const u32).read_volatile()); // view CIDX
+    stw(160, (0x7c02_456c as *const u32).read_volatile()); // view DIDX
+    let mut att = 0u32;
+    loop {
+        att += 1;
+        wr(0x5400_020c as *mut u32, 1 << 6); // RST_DTX_PTR bit6 = TX6 reset
+        for _ in 0..(1 << 16) {
+            core::hint::spin_loop();
+        }
+        let pd = (0x5400_036c as *const u32).read_volatile();
+        let pc = (0x5400_0368 as *const u32).read_volatile();
+        if att == 1 {
+            stw(172, pd);
+            stw(175, pc);
+        } else if att == 2 {
+            stw(173, pd);
+            stw(176, pc);
+        } else {
+            stw(174, pd);
+            stw(177, pc);
+        }
+        wr(0x5400_0360 as *mut u32, 0x0223_fd40); // TX6_BASE
+        wr(0x5400_0364 as *mut u32, 8); // TX6_CNT
+        wr(0x0223_fd40 as *mut u32, 0xe040_0000); // desc0 w0 = pool
+        let w1 = ((0x0223_fd40 + 4) as *const u32).read_volatile();
+        wr(
+            (0x0223_fd40 + 4) as *mut u32,
+            (w1 & 0x0000_ffff) | 0x4040_0000, // LS0|64, DDONE clear
+        );
+        core::arch::asm!("fence w,w", options(nostack, nomem));
+        wr(0x5400_0368 as *mut u32, 1); // CIDX = 1: publish
+        for _ in 0..(1 << 18) {
+            core::hint::spin_loop();
+        }
+        let didx = (0x5400_036c as *const u32).read_volatile();
+        if att == 1 {
+            stw(96, 72);
+            stw(108, didx);
+            stw(155, ((0x0223_fd40 + 4) as *const u32).read_volatile()); // w1 post-att1
+            stw(178, (0x7c02_456c as *const u32).read_volatile()); // view DIDX post-att1
+        } else if att == 2 {
+            stw(96, 73);
+            stw(109, didx);
+            stw(156, ((0x0223_fd40 + 4) as *const u32).read_volatile()); // w1 post-att2
+            stw(179, (0x7c02_456c as *const u32).read_volatile()); // view DIDX post-att2
+        } else {
+            stw(96, 74);
+            stw(110, didx);
+            stw(180, (0x7c02_456c as *const u32).read_volatile()); // view DIDX post-att3
+        }
+        if att >= 3 {
+            break;
+        }
+        for _ in 0..(1 << 16) {
+            core::hint::spin_loop();
+        }
+    }
+    // post-attempt host RX6 view (the landing observation)
+    stw(96, 77);
+    stw(161, (0x7c02_4560 as *const u32).read_volatile()); // view BASE
+    stw(162, (0x7c02_4564 as *const u32).read_volatile()); // view CNT
+    stw(163, (0x7c02_4568 as *const u32).read_volatile()); // view CIDX
+    stw(164, (0x7c02_456c as *const u32).read_volatile()); // view DIDX
+    stw(165, 0xDE79_27AA); // view-bracket magic
+    stw(96, 80);
+    stw(111, (0x5400_0360 as *const u32).read_volatile()); // BASE readback
+    stw(112, (0x5400_0364 as *const u32).read_volatile()); // CNT readback
+    stw(113, (0x5400_0368 as *const u32).read_volatile()); // CIDX readback
+    stw(114, (0x5400_0208 as *const u32).read_volatile()); // GLO_CFG
+    stw(115, (0x5400_0110 as *const u32).read_volatile()); // INT_STA
+    stw(116, (0x5400_0618 as *const u32).read_volatile()); // TX6_EXT_CTRL
+    stw(117, (0x5400_020c as *const u32).read_volatile()); // RST_DTX_PTR
+    stw(119, (0x0223_fd40 as *const u32).read_volatile()); // desc0 w0
+    stw(120, ((0x0223_fd40 + 4) as *const u32).read_volatile()); // desc0 w1
+    stw(121, 0xDE79_27AA); // publish magic
+                           // fw42's patch-descriptor dump (kept — stable reference data)
+    stw(96, 90);
+    for (i, _) in (0..8u32).enumerate() {
+        for (j, _) in (0..4u32).enumerate() {
+            let a = 0x0226_cf00 + i * 16 + j * 4;
+            stw(122 + i * 4 + j, (a as *const u32).read_volatile());
+        }
+    }
+    stw(154, 0xDE79_27AA); // dump magic
+    stw(96, 99);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1191,7 +1458,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0027);
+        stw(6, 0x2000_0032);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

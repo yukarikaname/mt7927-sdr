@@ -181,10 +181,17 @@ boots (the event ring is live in the vendor era).
 
 **Path structure:** host driver -> MT_MCU_CMD + tx_mcu ring (WFDMA0
 TX) -> MCU patch -> WM (MSIP + command, location in the encrypted
-patch domain) ; WM events -> MCU_DMA0 TX0 -> host WFDMA0 RX0 (rx_mcu
-ring, MT_RXQ_MCU). MEM_DMA (engine 1, 0x58000000): local TX0->RX0
-transfers measured at 7.2 us for 8 KiB pool->DSP DTCM without a CPU
-copy (MT7996).
+patch domain). **The return path is NOT the MT7996 model on MT6639:**
+fw37-fw50 (14 fires) proved MCU_DMA0 TX publishes consume cleanly but
+deliver into NO host WFDMA0 RX ring (full scans, cpu_idx pokes, and a
+vendor-format descriptor refill of RX6 all left RX6 DIDX frozen), and
+the vendor ground truth shows MCU TX6 idle (CIDX=0) while the vendor
+stack delivers 171 live events to host RX6 — **the vendor's MCU->host
+path is the patch's internal forwarding (WM -> patch -> RX6), inside
+the encrypted domain**. The MT7996 TX0->RX0 delivery (w1700k, 1.4
+GB/s) does not transfer to MT6639. MEM_DMA (engine 1, 0x58000000):
+local TX0->RX0 transfers measured at 7.2 us for 8 KiB pool->DSP DTCM
+without a CPU copy (MT7996); MT6639 reads 0 at 0x58000284 (fw36).
 
 **HAZARDS (mcu_dma.h, measured):** stopping a capture producer before
 TX0 drains strands the last descriptor -> TX timeout bits 16/17 -> WM
@@ -195,6 +202,41 @@ command path until RESET_MT + reload. PCIe ASPM cuts TX0 throughput
 
 **fw35 (2026-12-29):** host-side survey of both faces (no wm0, no
 image) — results in firmware/README.md.
+
+**fw37-fw50 addendum (2026-12-29) — MCU_DMA0 TX publish semantics
+(measured on MT6639):**
+
+- **Descriptor w1 bit31 (DDONE) gates consumption**: a publish whose w1
+  arrives with DDONE set is SKIPPED (DIDX stays 0, GLO_CFG bit1
+  TX_BUSY=1, INT_STA clean — the fw37/fw43-45 stall signature). The
+  engine SETS bit15-of-halfword on completion (post-consume readbacks
+  0xc040c16a/0xc040c57a). The patch's pre-baked TX6 descriptors
+  (0x0226cf00, w1=0xc0400000) are completed-but-never-cleared — that
+  ring's CIDX=0 is residue, not an unused template.
+- **RST_DTX_PTR (0x20c) bit per ring resets DIDX but NOT CIDX** — a
+  same-value CIDX write still fires when DIDX=0. Re-publish after a
+  consumed publish works (1->1->1); a single anomalous stall (fw46
+  Phase D) did not reproduce in 3x retries.
+- **Publish timing**: the MCU patch configures TX6 (BASE=0x0226cf00,
+  CNT=0x40) early in boot and leaves it idle; wm0's 1<<26-spin delay
+  (~10-20 s at boot clock) reliably lands after patch init. 1<<27
+  (~40-50 s) overshoots typical fire read windows.
+- **Host RX6 (event ring, qid 6)**: driver-configured at probe
+  (BASE/CNT; pointers keep vendor-era residue under wm0 fires — the
+  probe never completes: 0x2002d timeout loop, netdev never "ready",
+  `ip link up` impossible). Live descriptor format (vendor probe):
+  w0 = buffer DMA addr, w1 = 0x06c00000, w2/w3 = 0. The cpu_idx
+  doorbell (0x0d4568) is host-writable (rawbar wr allowlist) and
+  pokes stick — but delivery ignores them (no host-ring write ever
+  observed).
+- **Host RX6 MCU view** (0x7c024560-6c): live mirror of the host WFDMA0
+  RX6 registers, readable from the WM core — the only WM-side window
+  onto host ring state.
+- **MCU RX2/RX3** (0x54000520/530): the host command path during fires
+  (ULM2 descriptors 0x0226ca00/cc80, CNT=40, ~39 descriptors flow —
+  Strategy B's command relay is alive under wm0).
+- **TX ring EXT_CTRL** (0x600+4n): all zero at rest; TX6 self-sets
+  DEPTH=2 (0x618=0x2) once the engine runs.
 
 ## Negative results (do not retry)
 
@@ -207,3 +249,14 @@ image) — results in firmware/README.md.
   selection is the vendor WM's job.
 - MT7996-style wideband rate tables: 20 MHz proven; 40/80/160 MHz need
   MT6639 rate/mux values (see roadmap).
+- MCU_DMA0 TX -> host WFDMA0 RX delivery on MT6639 (fw37-fw50): TX6
+  publishes consume (DDONE-clear recipe) but no host ring ever moves —
+  not RX6 (event ring), not any ring in a full 0x0d4500-0x0d45ff scan;
+  cpu_idx pokes and vendor-format descriptor refills change nothing.
+  The vendor event path is patch-internal forwarding. Do not retry
+  WFDMA export via MCU_DMA0 TX rings.
+- Publishing a TX descriptor with w1 DDONE (bit31) set: the engine
+  skips it silently (TX_BUSY wedges, DIDX=0, INT_STA clean).
+- `ip link up` during fires: the netdev never reaches "ready" (0x2002d
+  probe loop) — open fails; any driver-refill-dependent plan is
+  blocked under wm0.

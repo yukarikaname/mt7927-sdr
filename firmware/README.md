@@ -911,6 +911,86 @@ reference-comparison table in `docs/roadmap.md`).
   fw37's candidate = 0xFFFFFFFF (all-ones), or accept the
   intermittency. itx restored+connected, vendor hashes intact.
 
+- **fw37–fw50 (2026-12-29): the WFDMA export journey — TX rings
+  CONSUME but nothing lands; the vendor ground truth reveals the event
+  path is patch-internal; FW-3's WFDMA host export is DECLARED DEAD on
+  MT6639.** Fourteen fires (v40–v50), converging on a negative result
+  with a complete mechanism story:
+  1. **fw37** published MCU TX0 (the mcu_dma.h recipe: BASE/CNT/CIDX +
+     one descriptor, pool payload): the engine FETCHED (TX_BUSY=1,
+     GLO_CFG 0x10703877) but never consumed (DIDX=0). GLO_CFG bit1 =
+     TX_BUSY. **fw38** scanned both ring faces: host TX0 = data ring,
+     host RX4/RX6/RX7 driver-configured, **host RX6 = the event ring**
+     (qid 6, MT7927_RXQ_MCU_WM), RX0 unconfigured; the host's
+     RST_DTX does NOT reset MCU-side TX state (separate engines).
+  2. **fw39–41** moved the publish to MCU TX6 (rings pair
+     symmetrically, TX N → RX N): **consumption PROVEN** (DIDX 0→1
+     three reads, in-boot bracketing, INT_STA clean) — but fw41's full
+     host RX scan (0x0d4500–0x0d45ff, pre/post) showed **ZERO changes:
+     the delivery landed in no host ring anywhere**. The MCU patch
+     pre-configures TX6 (BASE=0x0226cf00, CNT=0x40, CIDX=0 — armed,
+     never published).
+  3. **fw42** dumped the patch's TX6 descriptor ring: w0 = ULM2 payload
+     (64-byte spacing), w1 = 0xc0400000, w2/w3 = 0 — and discovered
+     the **host RX6 MCU view** (0x7c024560–6c, a live mirror of the
+     host WFDMA0 RX6 registers, readable from the WM core).
+  4. **fw43–45 REGRESSED** (DIDX=0, TX_BUSY=1) — the **DDONE
+     discovery**: those fires wrote w1 with bit15 SET (0xc0400000 /
+     0xc040c16a as full words); fw39–41 wrote the halfword 0x4040
+     (bit15 CLEAR) and consumed. Bit15 = TXD_DDONE (mcu_dma.h
+     HW_BIT(31), confirmed) — **the engine sets it on completion and
+     SKIPS slots that arrive with it set**. The production dump's
+     0xc0400000 descriptors are completed-but-never-cleared (explains
+     their CIDX=0). Post-consume readbacks (0xc040c16a/0xc040c57a)
+     are the writeback evidence.
+  5. **fw46** four-phase bisection confirmed it: A (bit15-clear
+     control) = consumed, B (+w2/w3 zero) = consumed, C (+desc1 +
+     pattern) = consumed. Pre-reads: the patch leaves TX6 idle (engine
+     not busy). Post-RST DIDX = 0 each phase.
+  6. **fw47** retry characterization: **1→1→1** (re-publish after a
+     consumed phase works; fw46's Phase D stall was a one-off);
+     **RST_DTX_PTR bit6 resets DIDX but NOT CIDX** — a same-value
+     CIDX write still fires when DIDX=0. MCU DMA0 scan: the host
+     command rings (MCU RX2/RX3) flow 39 descriptors during fires
+     (Strategy B alive); TX6_EXT_CTRL self-sets DEPTH=2. The iface-up
+     refill test never ran (netdev not registered 2 s post-modprobe).
+  7. **fw48**: the **0x2002d probe loop** — under wm0 the driver probe
+     cycles forever (Message 0002002d timeout → patch reload, ~3.1 s):
+     the netdev exists but never reaches "ready" (random MAC, open
+     fails), so `ip link up` (and the RX-ring refill it would trigger)
+     is IMPOSSIBLE during fires. The 1<<27 delay overshot the read
+     window (wm0 still spinning at T~34 s — spin calibration: 1<<26 ≈
+     10–20 s).
+  8. **fw49**: the host RX6 **cpu_idx poke** (0x0d4568 = 0x1ff, via a
+     new rawbar wr allowlist entry for the RX6 ring block) — the poke
+     stuck (view PRE confirmed 0x1ff from the MCU side), three
+     attempts consumed, **DIDX stayed 7: no landing**. Ring-pointer
+     gating ruled out.
+  9. **Vendor ground truth** (read-only probe, vendor running +
+     connected): RX6 CIDX=0xaa/DIDX=0xab — **the vendor stack
+     delivers 171 live events** — while **MCU TX6 sits at
+     CIDX=0/DIDX=0** and every other MCU TX ring is zeroed. Host
+     GLO_CFG identical to the fire state (0x5420ba75). Live RX6
+     descriptor format: w0 = buffer DMA addr, w1 = 0x06c00000,
+     w2/w3 = 0. **The vendor's MCU→host event path is NOT MCU_DMA0
+     TX at all** — it is the patch's internal forwarding (WM →
+     patch → host RX6, encrypted domain).
+  10. **fw50**: the refill simulation — RX6 slots 7–15 filled with
+      vendor-format descriptors via physcfg/phys (host-RAM writes),
+      cpu_idx poked, TX6 published 3× (all consumed, DDONE writeback):
+      **the slot-memory diff is EMPTY and DIDX stays 7 — the delivery
+      engine never writes the host ring at all.**
+  11. **Verdict (FW-3)**: MCU_DMA0 TX rings do NOT deliver into host
+      WFDMA0 RX rings on MT6639 — unlike MT7996, where w1700k
+      measured TX0→RX0 at 1.4 GB/s. The TX0 stall (fw37) vs TX6
+      consumption difference tracks the delivery-target state, but
+      neither reaches a host ring. The WFDMA export path is CLOSED;
+      the remaining export routes are (a) host-side rawbar polling of
+      the ICAP window (works today — every fire's k=0 capture) and
+      (b) dynamic RE of the WM→patch event interface (the vendor's
+      real path). itx restored+connected after every fire; vendor
+      hashes intact.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
