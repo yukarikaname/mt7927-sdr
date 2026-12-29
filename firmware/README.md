@@ -829,6 +829,31 @@ reference-comparison table in `docs/roadmap.md`).
     0x80eb6e). 0x80eb6e is inside the ROM dump (0x800000-based) — the
     next bounded step is disassembling that handler (dump offset
     0xeb6e) to see where a dispatched IRQ reads its command from.
+- **FW-1 ROM RE addendum (2026-12-29, no fire): the IRQ5 slot is a
+  no-op stub, the registration routine maps every line to it, and the
+  MCU patch is ENCRYPTED — the static command-location path is
+  closed.** (1) `0x80eb6e` disassembles to a single `c.jr ra` — the
+  stock IRQ5 handler is a **no-op stub** (matching w1700k's "line 5
+  ... nothing takes it"); the exec-primitive slot exists but idle.
+  (2) The routine at `0x80eb70` is the **retail registration
+  routine**: a 79-iteration loop (0x4f) passing the stub address
+  (a1 = 0x80EB6E, reconstructed from `lui s1,0x80f; addi a1,s1,-0x492`)
+  + a counter (a0) + a context word (a2 = 0x81DFA8) to 0x80bf78 —
+  filling the IRQ descriptor table with no-ops. (3) The line-5 code
+  at `0x80eb96` calls the dispatcher-family function at `0x80a090`
+  with (0, 5, 0, 0, 0) — a0=a1=line selector, saving a0-a4 into
+  s1-s6; the same function's `blt a5(5), s2(line)` + sp-push pattern
+  matches the MT7996 "MASK_SET/slot/MASK_CLR" exec sequence shape.
+  (4) **The MCU patch is encrypted**: both sections
+  (`WIFI_MT6639_PATCH_MCU_2_1_hdr.bin`: sec 0 → 0x00900000, 72 KiB;
+  sec 1 → 0xe0020000, 224 KiB) carry `type=0x00030002
+  key_idx=0x1000000` and measure entropy **7.9975 / 7.9991** — the
+  same wall as the WM RAM code (7.9974). The "RE patch section 0
+  command handlers" work item is closed: the MCU-side relay logic
+  (what it writes before asserting MSIP, and where) lives in the
+  encrypted domain. FW-1's remaining path is DYNAMIC (MSIP-timed
+  observation / snapshot-diff across boots) — higher cost, and the
+  probed static regions already show live counters, not payloads.
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`

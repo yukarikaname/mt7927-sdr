@@ -375,8 +375,20 @@
   DIFFER at the bit level between boots (single-bit flips = live
   counters/status) — real firmware activity, not random SYSRAM and not
   a static command payload. CCIF peer addresses read zero. **Conclusion:
-  the command mechanism is IRQ dispatch, not a mailbox payload; the
-  next RE step is the ROM handler at 0x80eb6e (dump offset 0xeb6e).**
+  the command mechanism is IRQ dispatch, not a mailbox payload.**
+  **The ROM RE closed the static path (same day):** the IRQ5 slot
+  target 0x80eb6e is a single `c.jr ra` — a NO-OP STUB (w1700k's
+  "nothing takes it" pattern); the routine at 0x80eb70 is the retail
+  registration filling the IRQ descriptor table with that stub (79
+  iterations, a1=0x80EB6E); the line-5 code calls the dispatcher-family
+  function at 0x80a090 with (0, line, 0, 0, 0). And **the MCU patch is
+  ENCRYPTED** — both sections (`type=0x00030002 key_idx=0x1000000`,
+  sec 0 → 0x00900000 / 72 KiB, sec 1 → 0xe0020000 / 224 KiB) measure
+  entropy 7.9975/7.9991, the same wall as the WM RAM code (7.9974).
+  The MCU-side relay logic (what it writes before asserting MSIP) is
+  unreachable by static RE; FW-1's remaining path is dynamic
+  (MSIP-timed observation across boots), and the probed static regions
+  already show live counters, not payloads.
 - **The 0x89020068 "TIMER" read bus-HUNG the core in 2 of 3 boots
   (fw32/fw33, 2026-12-29).** fw29's single read worked (no trap, call
   returned); fw32 hung on it as the first 0x89 access (st[96]=1, no

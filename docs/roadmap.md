@@ -206,8 +206,12 @@ confirm CIRQ on MT6639 (SEL=0x37363534 index-byte signature,
 IRQ_NUM=0x100) and the IRQ5 exec-primitive slot (0x02208780 =
 0x0080eb6e, a ROM-area handler pointer); WF_SW_DEF/mailbox/DMA values
 flip at the bit level between boots (live counters, not a static
-command payload). The mechanism is IRQ dispatch, not a mailbox payload
-— next RE step: the ROM handler at 0x80eb6e (dump offset 0xeb6e).**
+command payload). The mechanism is IRQ dispatch, not a mailbox payload.
+ROM RE closed the static path: the IRQ5 slot = a no-op stub
+(0x80eb6e = `c.jr ra`; the 0x80eb70 registration routine fills the
+table with it), and the MCU patch is ENCRYPTED (both sections, entropy
+~7.998, key_idx=0x1000000 — the same wall as the WM RAM). FW-1's
+remaining path = dynamic MSIP-timed observation (costlier).**
 Deeper RFINTF exploration w1700k-guided, and the WFDMA export path),
 **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std
