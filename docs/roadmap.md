@@ -195,9 +195,15 @@ on-chip clock). **Capture density 2× (fw22)**: the 64->128 packer
 with real data (k=1 uniq 488, was all-zero) and the poll-spin doubles
 (78→157) = **4096 useful samples per capture instead of 2048** at the
 same 40 MSps (the density/duration knob for FW-3; the odd-region
-"path 1 = zero" is superseded in packer mode). Next: FW-1 (wm0
-services the SW-interrupt command path). An open minimal responder
-image can boot under the stock driver:
+"path 1 = zero" is superseded in packer mode). **FW-1 MSIP OBSERVED
+(fw23)**: unmasking MSIE before the heartbeat loop (v27) fired the
+machine software interrupt immediately — mailbox cause 0x80000003, mepc
+= the instruction after `csrw mie` (loop entry), so the patch asserts
+MSIP as PENDING during boot (priming/capture, while masked) — the
+host-command delivery signal is real and localized. Next: FW-1 SERVICE
+(wm0 reads the command the patch signals + MRETs instead of masking/
+parking — the command location is the RE step). An open minimal
+responder image can boot under the stock driver:
 
 - Implement the command subset in protocol.md §6: power control, patch
   semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,

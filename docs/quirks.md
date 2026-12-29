@@ -291,12 +291,24 @@
   fw0g "power cycle re-inits the window" note was really the vendor
   WM's own live state dominating the diff. Generation-stamp any
   scratch area you read back after a fire.
-- **MCU→WM signaling = machine software interrupt (MSIP).** wm0 v5/v6
-  trapped on mcause 0x80000003 during normal execution (epc = spin
-  loop, fw0q/r) — the patch signals the WM core this way; it is
-  almost certainly the host-command delivery path (w1700k mcu_irq.h:
-  software IRQs + CCIF mailboxes). wm0 v7 masks interrupts
-  (`csrw mie, zero`) for stability; FW-1 = unmask + service.
+- **MCU→WM signaling = machine software interrupt (MSIP) — CONFIRMED
+  (fw23, 2026-12-29).** wm0 v5/v6 trapped on mcause 0x80000003 during
+  normal execution (fw0q/r). fw23 unmasked MSIE before the heartbeat
+  loop (v27): **mailbox[4] = 0xA0000003 (mcause 0x80000003 | tag) —
+  MSIP FIRED**, and mailbox[5] = mepc 0x0091c2b8 pins to the instruction
+  right after `csrw mie, t0` (the MSIE enable) — so the MSIP was already
+  PENDING (asserted by the patch/MCU during priming/capture while
+  masked) and fired the instant MSIE was enabled, at loop entry; step
+  stayed 0x0E (STEP_MAC_RD), `mb(0, STEP_LOOP)` never ran. The platform
+  was fully alive before the park (CR9a = 0x3fc bounded, CR0dis = 0x400,
+  MACCLK = 0x100). The handler masked mie first (clean park — a pending
+  MSIP would otherwise wake the wfi loop) + recorded cause/mepc. This is
+  the host-command delivery path (w1700k mcu_irq.h: software IRQs + CCIF
+  mailboxes); **FW-1 next = service the MSIP (read the command + MRET)
+  instead of masking/parking — the command location is the RE step.**
+  The fire also re-confirmed grant gating: M4-M6 (written while the
+  grant was held) dropped; MACCLK + handler trap copies (after release)
+  landed.
 - **ROM function clobber hazard.** The ROM FW_STATE setter (0x837d1c)
   uses a4/a5 internally; an asm call block that declares only a0/ra/t0
   lets the compiler keep live values there across the call — one

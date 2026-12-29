@@ -540,6 +540,28 @@ reference-comparison table in `docs/roadmap.md`).
   0x2000001A. This is the density/duration knob for FW-3: the same
   window hold buys 2× the spectrum-time.
 
+- **fw23 (2026-12-29): FW-1 MSIP OBSERVED — the MCU→WM command signal
+  is real and fires at boot under open firmware.** v27 unmasked machine
+  software interrupts (mie MSIE, bit 3) right before the heartbeat loop
+  and made the trap handler mask mie first (clean park) + record
+  cause/mepc. Result: **mailbox[4] = 0xA0000003** = mcause **0x80000003**
+  (machine software interrupt) — **MSIP FIRED**. mailbox[5] = mepc
+  **0x0091c2b8**, which the disassembly pins to the instruction right
+  after `csrw mie, t0` (the MSIE enable) — so the MSIP was **already
+  pending** (asserted by the patch/MCU during priming/capture while
+  masked) and fired the instant MSIE was enabled, at loop entry. step
+  stayed 0x0E (STEP_MAC_RD): `mb(0, STEP_LOOP)` never ran. The platform
+  was fully alive before the park (mailbox CR9a = 0x3fc bounded capture,
+  CR0dis = 0x400 disarm, MACCLK st[13] = 0x100). The handler recorded +
+  parked safely (wm0 survives to be read; the fire restored vendor
+  state). It also re-confirmed the grant gating from the living block:
+  M4-M6 (written while the grant was held) were DROPPED (stale garbage),
+  while MACCLK + the handler's trap copies (written after the release)
+  landed. **FW-1's core signal path is now observed: the patch raises
+  MSIP as the command-delivery signal during boot; wm0 must service it
+  (read the command + MRET) instead of masking/parking — the command
+  location/mechanism is the next RE step.**
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

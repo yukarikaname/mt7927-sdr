@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v26).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v27).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -78,6 +78,11 @@
 //! 0's t..t+3 into w0..w3, so the odd (path-1) region gets path-0 data
 //! (was zero) and each beat carries 4 samples (2x density). Tests the
 //! iq_format.h packer mechanism + the odd-region resolution.
+//! v27 (fw23): FW-1 MSIP observation — unmask machine software
+//! interrupts (mie MSIE) before the heartbeat loop; the trap handler
+//! masks mie first (clean park) and records cause+mepc into the mailbox.
+//! An MSIP (0x80000003, the fw0r MCU->WM signal) => mailbox[4]=0xA0000003
+//! + mailbox[5]=mepc; none => HB keeps ticking, mailbox[4]/[5]=0.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -370,6 +375,11 @@ unsafe fn rmw(a: *mut u32, clr: u32, set: u32) {
 /// there and v11 gave it stride-8 addressing).
 #[no_mangle]
 unsafe extern "C" fn trap_handler() {
+    // fw23 (v27): mask ALL interrupts first — a clean park. With MSIE
+    // unmasked (fw23 enables it before the heartbeat loop), a pending
+    // MSIP would otherwise wake the wfi park loop; masking mie makes the
+    // park stick and the mailbox record durable.
+    core::arch::asm!("csrw mie, zero", options(nostack));
     let cause: usize;
     let epc: usize;
     core::arch::asm!(
@@ -502,7 +512,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_001A); // generation v12
+    stw(6, 0x2000_001B); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -619,6 +629,18 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(0, STEP_MAC_RD);
     stw(13, mac_rd);
 
+    // fw23 (v27): unmask MACHINE SOFTWARE INTERRUPTS (mie MSIE, bit 3)
+    // right before the heartbeat loop — RDY is long set (M2/M3), so a
+    // park here cannot reset-loop the driver. The fw0r observation (wm0
+    // v5/v6 trapped on mcause 0x80000003 during the first spin) says the
+    // MCU/patch signals the WM core this way — the host-command delivery
+    // path. If an MSIP fires (driver commands during the fire's wait),
+    // the trap handler records cause+mepc into the mailbox and parks:
+    // mailbox[4] = 0xA0000003 (0x80000003 | 0x20000000 tag) confirms it,
+    // mailbox[5] = mepc shows where wm0 was. No interrupt => wm0 keeps
+    // spinning (living-block HB ticks) and mailbox[4]/[5] stay 0.
+    core::arch::asm!("li t0, 8", "csrw mie, t0", options(nostack));
+
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
     // HB/magic) and re-reads CR9/CR0. After the disarm the engine is
@@ -635,7 +657,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_001A);
+        stw(6, 0x2000_001B);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
