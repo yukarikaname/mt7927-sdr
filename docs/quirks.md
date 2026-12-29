@@ -202,6 +202,18 @@
   stay hidden; tuning/gain (roadmap item 4) remains blocked, but the
   MAC-top page is now a host-visible observability surface (read-only;
   no write path — host writes to `0x83` space are dropped).
+  **fw25 REFRAME: the gating is HOST-side only — the WM MCU reads the
+  0x83 space fine.** wm0's direct probes read DFE_MUX (0x830AD448) =
+  `0x00230014` (exactly its own priming write), CSD +0xc4 =
+  `0xf4000000` (live AGC state), SX0_FREQ_KHZ = the written values
+  verbatim, and RFINTF_7268 (0x83007268) = `0x00080808` — the exact
+  pre-PHY-init value w1700k's phy.h documents for MT7996, so MT6639's
+  0x83 map matches the MT7996 layout in the RFINTF region. (exp254's
+  "WM-context reads return 0" was the host-mediated regidx/regval path,
+  not direct MCU loads; mt7922-sdr's sdr_mcu_op pure-read works the
+  same way on MT7922.) Consequence: wm0 can read-map the synth/RF
+  space itself — the host stays blind, but the firmware does not have
+  to probe write-only anymore.
 - Host writes to SYSRAM, MISC upper bits and WF registers are ignored.
   The rawbar module exposes only an allowlist of writes and should be
   treated as debug-only; a wrong register write can hang the deck.
@@ -360,6 +372,16 @@
   0 with the radio idle AND under load (8 passive samples + ping
   traffic). The mt7922-sdr tuning/gain/rate path does not transfer to
   this chip. Read-only probes; no fire needed.
+  **fw25 addendum — the memory-mapped fallback also fails at the public
+  register level:** the w1700k SX0_FREQ_KHZ record (0x8300fc00, the
+  only public synth handle — phy.h: "Used as storage, not a control")
+  accepts writes that read back verbatim (2437000/5180000/0, exact),
+  but three captures around the writes are statistically identical
+  (<3% spread): the LO does not move. The real synthesizer words are
+  in the unpublished sxchan.h (WM-internal, encrypted domain). What
+  fw25 DID unlock: MCU-side 0x83 reads (see the host-blind entry) +
+  the RFINTF map match — the read-map sweep of 0x83007xxx/0x8300fcxx
+  is the remaining concrete synth lead.
 - **The HIF L2 remap dance is dead on MT6639.** L1 ctrl `0x155024`
   writes do not stick (readback 0 after `wr`), and the `0x130000` window
   is fixed-function: identical word patterns for every L2 target

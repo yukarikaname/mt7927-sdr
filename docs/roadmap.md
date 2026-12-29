@@ -177,8 +177,17 @@ uncorrelated; std ~11 counts = the ADC noise floor of an untuned front
 end). The ROM API table is mapped (tools/rom_api_scan.py: 107/997
 entries — BN_CLK/MACCLK/CSD/FLT0/ICAP clusters; the ROM RMWs BN_CLK0/1
 as "keep [31:24], set bit10" and does direct lw/sw on 0x820e3xxx).
-Remaining to signal: **tuning** (no bridge — association-driven channels
-via FW-1, or synth-register RE), **gain** (fw13–fw20: +0xc4 force in
+Remaining to signal: **tuning** (no bridge; fw25 closed the public
+register lead — SX0_FREQ_KHZ (0x8300fc00) takes writes that read back
+verbatim but does NOT move the LO (three captures <3% spread): the
+w1700k "storage, not control" note holds on MT6639, and the real synth
+words are WM-internal (sxchan.h, unpublished). fw25's unlock: the WM
+MCU READS the 0x83 space fine (host gating only — DFE/CSD/SX/RFINTF
+readbacks all exact; RFINTF_7268 = 0x00080808 = w1700k's documented
+pre-init value, so the MT7996 map applies). Next concrete leads:
+read-map sweep of RFINTF (0x83007xxx) + the SX block (0x8300fcxx) for
+lock-status / frequency-word registers, then FW-1 association-driven
+channels), **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std
 24.9→2.1, ≈10×, mean unchanged, ×3 boots); the "first mid-stream write
 blanks" invariant was REFAMED by fw20 as ODD-REGION blanking (k=1/k=3

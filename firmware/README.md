@@ -588,6 +588,46 @@ reference-comparison table in `docs/roadmap.md`).
   for when tuning arrives. Spin counts identical (st[14]=st[15]=78) —
   gain doesn't change the sample rate. wm0 alive, MSIE masked (no park),
   gen 0x2000001C, zero traps.
+- **fw25 (2026-12-29): MCU-side 0x83 READS UNLOCKED + SX0_FREQ_KHZ =
+  storage-only CONFIRMED.** v29 (73de070c) ran the SX tuning probe
+  (packer ON, m=3, three captures k=0/k=1/k=2 around SX0_FREQ_KHZ
+  writes) plus an 8-address 0x83 read probe into mailbox slots [8..15].
+  Two results:
+
+  1. **The WM MCU reads the 0x83 space fine — exp254's "0x83 reads
+     gated" was HOST-side (BAR0) only.** Readbacks: DFE_MUX
+     (0x830AD448) = `0x00230014` (exactly the priming write: SEL0 0x14
+     | m=3 | ACT0); CSD +0xc4 = `0xf4000000` (vendor-AGC state — the
+     chip re-initializes between fires, fw24's force value is gone);
+     SX0 readbacks = the written values verbatim; and RFINTF_7268
+     (0x83007268) = `0x00080808` — **the exact pre-PHY-init value
+     w1700k's phy.h documents for MT7996**, proving MT6639's 0x83 map
+     matches the MT7996 layout in the RFINTF region. This matches
+     mt7922-sdr's `sdr_mcu_op` pure-read (clear=0, set=0) working on
+     MT7922. New capability: wm0 can now read-map the synth/RF space
+     (next step: sweep 0x83007xxx RFINTF + 0x8300fcxx SX blocks for
+     lock-status / frequency-word registers).
+  2. **SX0_FREQ_KHZ (0x8300fc00) does not tune the LO — storage-only,
+     as w1700k phy.h documents.** Writes 2437000 kHz (ch6) and
+     5180000 (ch36) landed (readbacks st[17]=`0x252F88`, st[18]=
+     `0x4F0A60` = exact), restore-to-0 landed (st[19]=0), but the three
+     captures are statistically identical (hi/lo std 7485-7670, mu
+     ~10850-11100, <3% spread) — no LO movement. The real synthesizer
+     words live in the unpublished sxchan.h (WM-internal); the public
+     record register is inert, as documented.
+
+  **Format anomaly (this boot):** all three captures are bimodal
+  both-rail — high population mu 16219-16298 sd 67-138 + low population
+  0..587 (mu 69-155, lag-1 ac ~0.26, spread evenly through the region),
+  nothing in between = a clipped/overdriven capture state, not the
+  clean pedestal (fw20/24: mu ~16340 sd ~10-30; fw22: 95% pedestal +
+  4% near-zero dropouts). k=0 precedes any SX write, so the anomaly is
+  boot-state (prime suspect: residual analog gain from fw24's LNA=4
+  force, or AGC convergence), NOT SX-caused; the SX conclusion stands
+  (all three regions share one state, so the comparison is internally
+  valid). Next fire: clean re-baseline before further tuning work.
+  Spins 157/156/157 (packer-ON prediction exact), gen 0x2000001D, HB
+  ticking, zero traps, itx restored+connected.
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
