@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v25).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v26).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -74,6 +74,10 @@
 //! (window). Single bounded capture; the fire script reads the ICAP0 pool
 //! buffer at host 0x070000 (= MCU 0xe0400000) to validate the FW-3
 //! pool-landing path. Pool mode also lifts the window grant gating.
+//! v26 (fw22): 64->128 packer (CR10 bit16) in WINDOW mode — packs path
+//! 0's t..t+3 into w0..w3, so the odd (path-1) region gets path-0 data
+//! (was zero) and each beat carries 4 samples (2x density). Tests the
+//! iq_format.h packer mechanism + the odd-region resolution.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -218,8 +222,8 @@ const MB: u32 = 0x0040_83c0;
 ///   st[13] MAC-clock readback (v15/fw10: 0x820e3000 after the guarded
 ///          0x100 store — 0x100 = write+read work; 0 = reads gated or
 ///          the store missed; a trap instead parks in the mailbox record)
-///   st[14] poll-spin count of the single capture (v25/fw21: pool-mode
-///          capture at m=3; duration ~ 1/sample-rate)
+///   st[14] poll-spin count of the single capture (v26/fw22: 64->128
+///          packer, m=3; the packer may change the beat rate/duration)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -275,7 +279,6 @@ const ICAP_ARM: u32 = 0x401;
 const ICAP_TRIGGER: u32 = 0x403;
 const ICAP_CAPTURE_BUSY: u32 = 0x2; // CR0 bit1
 const ICAP_PACK_MASK: u32 = 0xf_0000; // CR10 packers (ICAP0 uses none)
-#[allow(dead_code)] // fw21: pool mode writes GRANT_B=0; kept for window mode
 const GRANT_BITS: u32 = 0xff00_0000; // route GRANT_B window banks
 const DFE_MODE_DOMAIN0: u32 = 0x11; // the ONLY strobing mode (exp259/260)
 const DFE_SEL0_STOCK: u32 = 0x14; // stock tap (partly filtered)
@@ -499,7 +502,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0019); // generation v12
+    stw(6, 0x2000_001A); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -524,16 +527,19 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(DFE_MUX2, 0);
     wr(ICAP_CR0, 0); // SW_RST_B pulse + IDLE
     wr(ICAP_CR0, ICAP_IDLE);
-    rmw(ICAP_CR10, ICAP_PACK_MASK, 0); // packers off (ICAP0 uses none)
-                                       // fw21 (v25): POOL mode per the cap_route.h recipe — "Pool landing
-                                       // (ICAP0 only): +0x28[0] = 1 alone; no grant bit needed." No window
-                                       // grant (GRANT_B = 0 = reset state; also sidesteps the fw0x/fw0y
-                                       // window store-drop gating entirely), ICAP0 pool write-path enable
-                                       // (WPATH bit0), window write-path off (bit10 cleared).
-    wr(ROUTE_GRANT_B, 0);
+    // fw22 (v26): 64->128 packer (CR10 bit16, iq_format.h:51 /
+    // icap.h:245 MT7996_ICAP_CR10_64B_128B_EN "first 2 words") — packs
+    // path 0's t..t+3 into w0..w3 (path 1 dropped): the odd (path-1)
+    // region gets path-0 t+2,t+3 instead of zero, AND each beat carries
+    // 4 path-0 samples (2x samples per capture).
+    rmw(ICAP_CR10, ICAP_PACK_MASK, 1 << 16);
+    // fw22 (v26): back to WINDOW mode (fw21 validated the pool recipe;
+    // this fire tests the packer in the window's even/odd regions, which
+    // pool mode's stride-4 layout would obscure).
+    wr(ROUTE_GRANT_B, GRANT_BITS); // route type 1: ICAP0 owns the window
     rmw(ROUTE_OWNER, 0x38, 0);
     rmw(ROUTE_WINDOW, 0, 0x0200_0000);
-    rmw(ROUTE_WPATH, 0x401, 0x001); // fw21: ICAP0 POOL path (bit0), window off
+    rmw(ROUTE_WPATH, 0x401, 0x400); // ICAP0 window path, no pool
     wr(ICAP_CR5, 0x400); // stop cycle (does not bound the landing)
                          // v10: BN_CLK FULL write (gates + capture) — boundedness hypothesis.
     wr(BN_CLK0, BN_CLK_GATES_CAPTURE);
@@ -555,14 +561,13 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
-    // --- fw21 (v25): POOL-mode capture (cap_route.h recipe: +0x28[0]=1
-    // alone, no grant bit). Single bounded capture (k=0, m=3); the beats
-    // should land in the ICAP0 pool buffer (MCU 0xe0400000 = host
-    // 0x070000, "64 KiB ICAP0 pool buffer"), NOT the window. The fire
-    // script reads pool at 0x070000 to validate the FW-3 pool-landing
-    // path. Pool mode also removes the window grant gating: the living
-    // block (in the window) is never gated, so self-heal works without
-    // the release step (kept defensively — GRANT_B is already 0).
+    // --- fw22 (v26): single bounded capture (k=0, m=3) WITH the 64->128
+    // packer. Beats 0..255: low 64 bits (w0,w1 = path 0 t,t+1) -> page 0
+    // (region k=0, host 0x094000); high 64 bits (w2,w3 = path 0 t+2,t+3
+    // with the packer, vs path 1 = zero without it) -> page 1 (region
+    // k=1, host 0x095000). The fire script reads BOTH regions: k=1 going
+    // from zero (fw20) to noise-floor data confirms the packer packs
+    // path-0 t+2,t+3 into the high half AND doubles samples per beat.
     let (cr9, ok, s0) = sub_capture_m(0, 3);
     let c0 = cr9 | if ok { 0 } else { 0x4000_0000 };
     mb(1, c0);
@@ -630,7 +635,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0019);
+        stw(6, 0x2000_001A);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

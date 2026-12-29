@@ -523,6 +523,23 @@ reference-comparison table in `docs/roadmap.md`).
   "stream data" was a different (continuous, unbounded) engine state —
   a historical anomaly, superseded by the bounded-mode resolution.
 
+- **fw22 (2026-12-29): the 64->128 packer CONFIRMED — 2× capture
+  density.** v26 set CR10 bit16 (`MT7996_ICAP_CR10_64B_128B_EN`) in
+  window mode and ran one bounded capture (m=3). Both regions came back
+  full: **k=0 (0x094000) uniq 487, k=1 (0x095000) uniq 488** — and k=1
+  was ALL-ZERO in fw20 (path 1, single chain). The packer packs path 0's
+  t..t+3 into w0..w3 (iq_format.h:51 confirmed): the low half (w0,w1 =
+  t,t+1) lands in page 0 / region k=0, the high half (w2,w3 = t+2,t+3)
+  in page 1 / region k=1 — so the odd region now carries real path-0
+  data instead of the single-chain zero. **The poll-spin count doubled
+  (78 → 157, ×2.01)**: at the same 40 MSps sample clock the engine now
+  collects four path-0 samples per beat instead of two, so the capture
+  runs twice as long and yields **twice the useful samples (4096 vs
+  2048 per 1024-word capture)**. Bounded/deterministic (CR9 = 0x3fc),
+  wm0 alive, zero traps, MAC-clock persisted (st[13] = 0x100), gen
+  0x2000001A. This is the density/duration knob for FW-3: the same
+  window hold buys 2× the spectrum-time.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

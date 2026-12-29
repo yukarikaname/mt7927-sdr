@@ -190,8 +190,14 @@ no effect; amplification side unproven — leads: w1700k AGC-table port
 — the MT7996 four-level law reproduces exactly** (the pump-era
 two-level split was an OP_PCOUNT artifact); the 40-MSps-at-m=3
 declaration is ratio-backed (absolute calibration still needs an
-on-chip clock). Next: FW-1 (wm0 services the SW-interrupt command
-path). An open minimal responder image can boot under the stock driver:
+on-chip clock). **Capture density 2× (fw22)**: the 64->128 packer
+(CR10 bit16) packs path 0's t..t+3 into w0..w3 — the odd regions fill
+with real data (k=1 uniq 488, was all-zero) and the poll-spin doubles
+(78→157) = **4096 useful samples per capture instead of 2048** at the
+same 40 MSps (the density/duration knob for FW-3; the odd-region
+"path 1 = zero" is superseded in packer mode). Next: FW-1 (wm0
+services the SW-interrupt command path). An open minimal responder
+image can boot under the stock driver:
 
 - Implement the command subset in protocol.md §6: power control, patch
   semaphore, patch/section download (PLAIN), FW_SCATTER, patch finish,
