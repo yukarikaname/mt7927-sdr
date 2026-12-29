@@ -702,9 +702,14 @@ reference-comparison table in `docs/roadmap.md`).
   1. **The self-MSIP fired**: st[66]=1, st[59]=0x80000003 (mcause =
      machine software interrupt), st[60]=mepc=0x0091c460 (the resume
      point, the instruction after the MSIE enable), st[61]=mscratch=0,
-     st[62..65] = a0..a3 at trap time. **mip.msip IS software-writable
-     on this core** — the interrupt path no longer depends on the MCU's
-     intermittent assertion.
+     st[62..65] = a0..a3 at trap time. ~~mip.msip IS software-writable
+     on this core~~ — **CORRECTED by fw29**: the mip readback probe
+     (st[15]=0 after the self-assert) shows **mip.msip is
+     software-READ-ONLY**; fw27's MSIP was the MCU's intermittent
+     assertion (pending in that boot). Also st[62..65] were
+     self-clobbered (a0=mepc, a1=mcause exactly — v31's `mv` capture
+     aliased the CSR outputs); v32 reads a0-a3 from the save area
+     (true values, fw31-confirmed).
   2. **MRET resumed execution**: heartbeat pass 1 completed fully —
      st[0..14] all correct (M1-M6, gen 0x2000001F, HB=1, CR9=0x3fc,
      CR0=0x400, MACCLK=0x100, spin=157). The record+resume mechanism
@@ -739,6 +744,50 @@ reference-comparison table in `docs/roadmap.md`).
      frame (a frame would collide with the save area). Command
      LOCATION remains the open FW-1 question (the registers at trap
      time are wm0's own, not an MCU-passed payload).
+- **fw28–fw31 (2026-12-29): the handler-test saga — from dormant to
+  FULL MECHANISM PROOF (v32→v35).** Four fires chasing a deterministic
+  handler exercise:
+  - **fw28 (v32)**: the register-preserving handler ran clean — sweep
+    38/38, values identical across boots, capture normal, HB advancing
+    — but **no trap fired** (st[66]=0): the self-MSIP assert produced
+    nothing. First hint that mip.msip writes are a no-op.
+  - **fw29 (v33)**: added the mip writability probe + a deliberate
+    load fault at 0x89020068 (the pump-era "trapping TIMER page").
+    Result: **st[15]=0 — mip.msip is software-READ-ONLY** (fw27's MSIP
+    was the MCU's intermittent assertion — confound resolved), and the
+    TIMER load **did NOT trap on the WM core** (st[66]=0, the call
+    returned; the pump-era note was host-side). Memory-access trapping
+    depends on the address map — the test needs an instruction-level
+    trap.
+  - **fw30 (v34)**: deliberate ILLEGAL INSTRUCTION (`.long` with lw
+    funct3=7 — reserved per spec, RV32IMAC has no Zfinx). Chosen over
+    ebreak deliberately: a debug module with dcsr.ebreakm=1 could route
+    ebreak to debug-mode HALT (core dead => the fire's restore can't
+    reload the WM => itx WiFi lost); illegal instructions never route
+    to debug mode. Result: **no trap** (st[16] marker written by the
+    NORMAL return). Diagnosis: `options(nomem)` + no outputs made the
+    asm look side-effect-free — **the compiler DCE'd the call** (fw31's
+    disassembly confirms the no-nomem build emits it; the trap logic
+    itself was fine).
+  - **fw31 (v35) — FULL PROOF, both paths in one fire**: dropping
+    `nomem` kept the call (auipc x1,0 + jalr x1,x1,0x7e ->
+    deliberate_fault, verified in disassembly — note the auipc+jalr
+    form, which jal-only scans miss). The illegal instruction **trapped
+    (cause 2)**: st[17]=2, st[18]=0x91c49e (= deliberate_fault's .long)
+    — recorded via the save-area path — and the **fixup resume landed**
+    (mepc redirected to the saved ra; st[16]=0xFA927AA1 written after
+    the call returned). Then part 3's MSIE unmask caught **the MCU's
+    MSIP pending in this boot** (intermittent — fw23/fw27/fw31):
+    st[59]=0x80000003, st[60]=0x91c49a, st[62..65] = TRUE a0-a3 from
+    the save area (a3=0x417828=&st[58] — coherent with the compiler's
+    context), st[66]=2. **HB advanced across reads (0x57->0x6d): both
+    resumes left the heartbeat loop running freely.** The complete
+    save->record->fixup->restore->mret->resume path is proven on
+    silicon, for the exception (TEST_ARM fixup) AND the interrupt
+    (preserve+resume) path. FW-1's remaining unknown is the command
+    LOCATION, not the mechanism.
+    (Capture state: fw29=4th, fw30=5th, fw31=6th data point — all
+    consistent with the boot-dependent-state quirk.)
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`

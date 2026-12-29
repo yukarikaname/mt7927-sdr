@@ -191,14 +191,18 @@ do NOT exist there (= 0) — the A-die tuning path is bridge-only and the
 bridge is dead; the SX blocks are cold (chain-0 zero except 0xfc20=1;
 chain-1 zero incl. the stock CHSET trigger). No synth/lock register in
 the swept space — on-chip synth control stays in the encrypted WM
-domain. Remaining leads: FW-1 association-driven channels — fw27 proved
-the mechanism (self-MSIP via mip.msip fires; handler records
-mcause/mepc/mscratch/a0-a3; MRET resumes — heartbeat pass 1 completed)
-but the resume is unsafe without register preservation (pass 2 died on
-a load fault through clobbered registers; v32 = save/restore
-ra/t0-t6/a0-a7 to static scratch); command LOCATION still open. Deeper
-RFINTF exploration w1700k-guided, and the WFDMA export path),
-**gain** (fw13–fw20: +0xc4 force in
+domain. Remaining leads: FW-1 association-driven channels — **the
+interrupt-service mechanism is now PROVEN on silicon (fw31/v35, both
+paths in one fire)**: the register-preserving handler (save x1-x31
+sp-relative, record, mepc->saved-ra fixup for the armed-exception
+test, restore sp-last, mret) resumed a deliberate illegal-instruction
+trap (cause 2, st[17]=2/st[18]=0x91c49e) AND the MCU's intermittently
+pending MSIP (st[59]=0x80000003, true a0-a3 from the save area), with
+the heartbeat loop running freely afterward (HB advanced across reads).
+mip.msip is software-READ-ONLY (fw29 probe) — MSIP is MCU-only and
+intermittent (fw23/fw27/fw31 boots). **FW-1's open question is the
+command LOCATION, not the mechanism.** Deeper RFINTF exploration
+w1700k-guided, and the WFDMA export path), **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std
 24.9→2.1, ≈10×, mean unchanged, ×3 boots); the "first mid-stream write
 blanks" invariant was REFAMED by fw20 as ODD-REGION blanking (k=1/k=3

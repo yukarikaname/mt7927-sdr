@@ -345,6 +345,38 @@
   mret; verify no compiler frame in the handler (a frame would collide
   with the save area). And the trap-time registers are wm0's own, not
   an MCU-passed payload: the command LOCATION remains the open RE step.
+  **fw29–fw31 closed the mechanism question on silicon.** (1) fw29's
+  mip readback probe: **mip.msip is software-READ-ONLY** on this core
+  (st[15]=0 after csrrs-assert) — fw27's "self-MSIP fired" was really
+  the MCU's intermittent assertion being pending in that boot (it fired
+  in fw23/fw27/fw31, not fw26/fw28/fw29/fw30). (2) fw29's deliberate
+  TIMER-page load (0x89020068) did NOT trap on the WM core (the
+  pump-era "TIMER traps" was host-side) — memory-access trapping is
+  address-map dependent. (3) fw30's illegal-instruction test didn't
+  fire because the compiler DCE'd the call (see the nomem hazard
+  entry). (4) **fw31 (v35) proved the full path twice in one fire**:
+  the reserved-funct3 illegal instruction trapped (cause 2, recorded
+  st[17]=2 / st[18]=0x91c49e), the mepc->saved-ra fixup resumed into
+  _start (st[16] marker), and the MCU's MSIP — pending in that boot —
+  trapped at the MSIE unmask (st[59]=0x80000003, TRUE a0-a3 from the
+  save area), with the register-preserving restore+mret leaving the
+  heartbeat loop running freely (HB advanced across reads). The
+  save->record->fixup->restore->mret->resume mechanism is proven for
+  BOTH the exception and interrupt paths; FW-1's open question is the
+  command LOCATION, not the mechanism.
+- **Rust inline-asm `nomem` + no outputs = pure = DCE'd (fw30,
+  2026-12-29).** A deliberate-trap test written as
+  `asm!(".long 0x00057583", options(nostack, nomem, preserves_flags))`
+  inside an `#[inline(never)]` fn produced NO trap — the compiler
+  treated the side-effect-free-looking asm (no outputs, no memory) as
+  pure and **deleted the call entirely** (the fn stayed in the ELF as
+  an unused symbol; the marker after the call was written by the normal
+  return). Dropping `nomem` (asm may touch memory => side-effecting =>
+  call kept) fixed it — fw31's disassembly shows the call as
+  `auipc x1,0 + jalr x1,x1,0x7e` (the auipc+jalr form — jal-only
+  disassembly scans miss it; check for BOTH forms). Rule: trap/side-
+  effect test asm must either omit `nomem` or have an output; and
+  verify the call exists in the disassembly before firing.
 - **ROM function clobber hazard.** The ROM FW_STATE setter (0x837d1c)
   uses a4/a5 internally; an asm call block that declares only a0/ra/t0
   lets the compiler keep live values there across the call — one

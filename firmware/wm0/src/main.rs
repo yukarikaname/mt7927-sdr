@@ -121,6 +121,52 @@
 //! st[66]=1 + st[59]=0x80000003 + HB still advancing = the FW-1
 //! park-vs-resume answer on silicon; st[66]=0 = MSIP is MCU-only
 //! (software writes ignored), and command-location RE stays the path.
+//! v32 (fw28): register-preserving handler — the fw27 crash chain's
+//! fix. _start sets sp = _stack_top (wm0.ld's 4 KiB .stack above .bss)
+//! BEFORE installing mtvec; the handler saves x1-x31 sp-relative
+//! (-4..-124; sp self-saved by `sw sp, -8(sp)` — below sp is free
+//! stack per the ABI) as its FIRST act, reads the interrupted a0-a3
+//! from the SAVE AREA (v31's `mv` capture self-clobbered when the
+//! compiler allocated the CSR outputs to a0/a1 — fw27's record had
+//! a0=mepc, a1=mcause exactly), records, and on the interrupt path
+//! RESTORES all registers (sp LAST) before mret. The resumed heartbeat
+//! keeps its LICM-hoisted &HB address (x11) intact — pass 2's HB load
+//! survives. Disassembly check: the handler must allocate NO compiler
+//! frame (a frame at [sp-N, sp) would collide with the save area).
+//! Expected fw28: st[66]=1, st[59]=0x80000003, HB ADVANCING across
+//! reads (loop runs freely = safe resume proven), st[62..65] = true
+//! a0-a3 (no longer aliased to mepc/mcause).
+//! v33 (fw29): deterministic handler test — fw28 ran v32 clean but
+//! produced NO trap (st[66]=0, HB advancing, handler dormant):
+//! mip.msip software-writes are a no-op on this core and fw27's MSIP
+//! was the MCU's intermittent assertion. Exceptions trap regardless of
+//! mie/mstatus, so v33 tests the handler deterministically: (1) mip
+//! writability probe (self-assert + readback -> st[15], bit3); (2)
+//! deliberate one-shot load fault at 0x89020068 (the established
+//! trapping TIMER page) with TEST_ARM set — the handler records it
+//! (st[59..66] + duplicate st[17]/st[18]), FIXES UP mepc to the saved
+//! ra (deliberate_fault's return point), restores and mrets; st[16] =
+//! 0xFA927AA1 is written only if the resume landed; (3) MSIE unmask —
+//! if mip is writable, part 1's assert is pending and the interrupt
+//! path fires too (st[66] -> 2). Expected: st[16]=marker, st[66]>=1,
+//! st[17]=5 (load fault), HB advancing across reads = the full
+//! save->record->fixup->restore->mret->resume path proven.
+//! v34 (fw30): the deliberate trap becomes an ILLEGAL INSTRUCTION
+//! (lw with reserved funct3=7 => cause 2, guaranteed regardless of the
+//! address map). fw29's TIMER-page load (0x89020068) did NOT trap on
+//! the WM core (st[66]=0, st[15]=0: the call returned normally, AND
+//! mip.msip is software-read-only — fw27's MSIP was the MCU's
+//! intermittent assertion, confound resolved). NOT ebreak: a debug
+//! module with dcsr.ebreakm=1 could route it to debug-mode HALT (core
+//! dead => the fire's restore can't reload the WM => itx WiFi lost);
+//! illegal instructions never route to debug mode. Expected fw30:
+//! st[16]=0xFA927AA1 (resume landed), st[17]=2 (illegal instruction),
+//! st[18]=epc in deliberate_fault, st[66]>=1, HB advancing.
+//! v35 (fw31): fw30's trap never fired — the compiler DELETED the call
+//! to deliberate_fault (`nomem` + no outputs = side-effect-free-looking
+//! asm; disassembly: zero `jal ra` in _start, the marker was written by
+//! the normal return). Fix: drop `nomem` (the asm may touch memory =>
+//! the call is kept; verified in the disassembly before firing).
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -256,7 +302,7 @@ const MB: u32 = 0x0040_83c0;
 ///   st[3]  M4 0x10000004  after the priming sequence
 ///   st[4]  M5 0x10000005  after capture k=0
 ///   st[5]  M6 0x10000006  all stamps in, heartbeat loop running
-///   st[6]  generation 0x2000001F (v15/fw27)
+///   st[6]  generation 0x20000023 (v19/fw31)
 ///   st[7]  HB counter (changing between host reads = alive)
 ///   st[8]  trap cause | 0x20000000 (local copy; mailbox is primary)
 ///   st[9]  trap epc    | 0x30000000 (local copy)
@@ -268,14 +314,22 @@ const MB: u32 = 0x0040_83c0;
 ///          the store missed; a trap instead parks in the mailbox record)
 ///   st[14] poll-spin count (v30/fw26: the k=0 baseline capture, packer
 ///          ON m=3 — ~157 expected, fw22)
-///   st[15..19] retired (fw25's spins/SX readbacks; cleared at fresh-run)
+///   st[15] fw29 (v33): mip readback after the self-assert (bit3=1 =>
+///          mip.msip software-writable; 0 => RO — fw27's MSIP was MCU)
+///   st[16] fw29 resume marker 0xFA927AA1 — written ONLY if the
+///          deliberate-fault fixup resume landed in _start
+///   st[17]/st[18] fw29 exception context duplicate (cause/epc) —
+///          survive a later interrupt-path overwrite of st[59..65]
+///   st[19] retired (fw25's SX readback; cleared at fresh-run)
 ///   st[20..57] fw26 (v30) 0x83 read-map sweep values (38 addresses,
 ///          order in the `sweep` array; controls first, SX chain-1 last)
 ///   st[58] sweep progress: stamped i BEFORE read i; 38 = all done;
 ///          a bus hang freezes it at the fatal index
 ///   st[59..65] trap context (v30/fw26 interrupt path): mcause, mepc,
-///          mscratch, a0..a3
-///   st[66] interrupt count (v30/fw26: MSIP fires recorded)
+///          mscratch, a0..a3 — v32/fw28 reads a0..a3 from the register
+///          save area (true interrupted values; v31's register capture
+///          self-clobbered when the CSR outputs landed on a0/a1)
+///   st[66] trap count (v30/fw26+: interrupts AND armed exceptions)
 ///   st[67] sweep-buffer magic 0xDE7927AA (one-shot, after the sweep)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
@@ -397,6 +451,12 @@ const STEP_SWEEP: u32 = 0x30;
 
 static mut HB: u32 = 0;
 
+/// fw29 (v33): one-shot arm for the handler's exception fixup-resume
+/// test path. wm0 sets it around `deliberate_fault()`; the handler
+/// reads it — exceptions take the record+restore+mret path when armed
+/// and park when clear (production semantics).
+static mut TEST_ARM: u32 = 0;
+
 /// Mailbox one-shot diagnostic slot (stride-8: the dead slots are
 /// pair-aliased, fw0v — slot k = 0x004083c0 + 8k, a distinct physical
 /// word).
@@ -428,10 +488,54 @@ unsafe fn rmw(a: *mut u32, clr: u32, set: u32) {
 /// there and v11 gave it stride-8 addressing).
 #[no_mangle]
 unsafe extern "C" fn trap_handler() {
-    // fw23 (v27): mask ALL per-source interrupts first. For exceptions
-    // this makes the park stick; for fw26's interrupts it also guarantees
-    // the MRET resume cannot re-trap (a level-pending MSIP needs its
-    // per-source enable, which stays clear until something re-arms it).
+    // fw28 (v32): SAVE x1-x31 sp-relative FIRST — before anything
+    // touches a register. RISC-V trap entry saves nothing, and fw27
+    // proved the consequence: the handler clobbered x11 (the LICM-
+    // hoisted &HB address, live across the heartbeat loop), MRET
+    // resumed, and pass 2's HB load faulted (cause 5 at 0x91c41a).
+    // Below sp is FREE stack space (the interrupted frame sits above
+    // sp per the ABI), so [sp-128, sp) is safe — provided this handler
+    // allocates no compiler frame (disassembly-verified; a frame would
+    // collide). sp self-saves: the stores never modify sp, so
+    // `sw sp, -8(sp)` banks the interrupted sp.
+    core::arch::asm!(
+        "sw ra,   -4(sp)",
+        "sw sp,   -8(sp)",
+        "sw gp,   -12(sp)",
+        "sw tp,   -16(sp)",
+        "sw t0,   -20(sp)",
+        "sw t1,   -24(sp)",
+        "sw t2,   -28(sp)",
+        "sw s0,   -32(sp)",
+        "sw s1,   -36(sp)",
+        "sw a0,   -40(sp)",
+        "sw a1,   -44(sp)",
+        "sw a2,   -48(sp)",
+        "sw a3,   -52(sp)",
+        "sw a4,   -56(sp)",
+        "sw a5,   -60(sp)",
+        "sw a6,   -64(sp)",
+        "sw a7,   -68(sp)",
+        "sw s2,   -72(sp)",
+        "sw s3,   -76(sp)",
+        "sw s4,   -80(sp)",
+        "sw s5,   -84(sp)",
+        "sw s6,   -88(sp)",
+        "sw s7,   -92(sp)",
+        "sw s8,   -96(sp)",
+        "sw s9,   -100(sp)",
+        "sw s10,  -104(sp)",
+        "sw s11,  -108(sp)",
+        "sw t3,   -112(sp)",
+        "sw t4,   -116(sp)",
+        "sw t5,   -120(sp)",
+        "sw t6,   -124(sp)",
+        options(nostack, preserves_flags),
+    );
+    // fw23 (v27): mask ALL per-source interrupts. For exceptions this
+    // makes the park stick; for interrupts it guarantees the MRET resume
+    // cannot re-trap (a level-pending MSIP needs its per-source enable,
+    // which stays clear until something re-arms it).
     core::arch::asm!("csrw mie, zero", options(nostack));
     let cause: usize;
     let epc: usize;
@@ -441,10 +545,14 @@ unsafe extern "C" fn trap_handler() {
         "csrr {cause}, mcause",
         "csrr {epc}, mepc",
         "csrr {scratch}, mscratch",
-        "mv {a0}, a0",
-        "mv {a1}, a1",
-        "mv {a2}, a2",
-        "mv {a3}, a3",
+        // fw28: the interrupted a0-a3 come from the SAVE AREA, not the
+        // registers — v31's `mv {a0}, a0` capture self-clobbered when
+        // the compiler allocated the CSR outputs to a0/a1 (fw27's
+        // record had a0=mepc and a1=mcause exactly).
+        "lw {a0}, -40(sp)",
+        "lw {a1}, -44(sp)",
+        "lw {a2}, -48(sp)",
+        "lw {a3}, -52(sp)",
         cause = out(reg) cause,
         epc = out(reg) epc,
         scratch = out(reg) scratch,
@@ -459,12 +567,16 @@ unsafe extern "C" fn trap_handler() {
     // Local copies in the living block (primary record = mailbox).
     ST.add(8).write_volatile((cause as u32) | 0x2000_0000);
     ST.add(9).write_volatile((epc as u32) | 0x3000_0000);
-    if cause & 0x8000_0000 != 0 {
+    let is_irq = cause & 0x8000_0000 != 0;
+    if is_irq || TEST_ARM != 0 {
         // fw26 (v30): INTERRUPT — record the full trap context into the
         // living block (st[59..65]) + count (st[66]), then MRET-resume:
         // the FW-1 service question "park vs resume" answered on silicon.
         // Per-source mie is already clear above, so resume is safe even
         // with a level-pending MSIP; one capture per boot by design.
+        // fw29 (v33): the TEST_ARM-armed EXCEPTION takes the same
+        // record+restore+mret path (the deliberate one-shot fault test;
+        // exceptions park when TEST_ARM is clear — production).
         ST.add(59).write_volatile(cause as u32);
         ST.add(60).write_volatile(epc as u32);
         ST.add(61).write_volatile(scratch as u32);
@@ -474,7 +586,59 @@ unsafe extern "C" fn trap_handler() {
         ST.add(65).write_volatile(a3 as u32);
         let n = ST.add(66).read_volatile();
         ST.add(66).write_volatile(n.wrapping_add(1));
-        core::arch::asm!("mret", options(nostack));
+        if !is_irq {
+            // fw29: duplicate the exception context (st[17]/st[18]
+            // survive a later interrupt-path overwrite of st[59..65])
+            // and FIX UP mepc to the saved ra — deliberate_fault's
+            // return point — so the resume continues _start after the
+            // call instead of re-executing the faulting load.
+            ST.add(17).write_volatile(cause as u32);
+            ST.add(18).write_volatile(epc as u32);
+            core::arch::asm!(
+                "lw t1, -4(sp)",
+                "csrw mepc, t1",
+                options(nostack, preserves_flags),
+            );
+        }
+        // fw28 (v32): RESTORE all registers — sp LAST, because every
+        // other load uses sp as its base — then MRET. The interrupted
+        // code resumes with its register state intact (the fw27 crash
+        // chain: clobbered x11 -> pass-2 HB load fault, is fixed).
+        core::arch::asm!(
+            "lw ra,   -4(sp)",
+            "lw gp,   -12(sp)",
+            "lw tp,   -16(sp)",
+            "lw t0,   -20(sp)",
+            "lw t1,   -24(sp)",
+            "lw t2,   -28(sp)",
+            "lw s0,   -32(sp)",
+            "lw s1,   -36(sp)",
+            "lw a0,   -40(sp)",
+            "lw a1,   -44(sp)",
+            "lw a2,   -48(sp)",
+            "lw a3,   -52(sp)",
+            "lw a4,   -56(sp)",
+            "lw a5,   -60(sp)",
+            "lw a6,   -64(sp)",
+            "lw a7,   -68(sp)",
+            "lw s2,   -72(sp)",
+            "lw s3,   -76(sp)",
+            "lw s4,   -80(sp)",
+            "lw s5,   -84(sp)",
+            "lw s6,   -88(sp)",
+            "lw s7,   -92(sp)",
+            "lw s8,   -96(sp)",
+            "lw s9,   -100(sp)",
+            "lw s10,  -104(sp)",
+            "lw s11,  -108(sp)",
+            "lw t3,   -112(sp)",
+            "lw t4,   -116(sp)",
+            "lw t5,   -120(sp)",
+            "lw t6,   -124(sp)",
+            "lw sp,   -8(sp)",
+            "mret",
+            options(nostack, preserves_flags),
+        );
         // mret transfers control to mepc; unreachable.
         loop {
             core::arch::asm!("wfi", options(nostack));
@@ -545,6 +709,34 @@ unsafe fn gain_write0(off: u32, val: u32) {
     }
 }
 
+/// fw30 (v34): one-shot deliberate ILLEGAL INSTRUCTION for the
+/// handler's fixup-resume test. fw29's TIMER-page load (0x89020068)
+/// did NOT trap on the WM core (st[66]=0, the call returned normally —
+/// the pump-era "TIMER traps" was host-side); whether a memory access
+/// traps depends on the address map. An ILLEGAL INSTRUCTION always
+/// traps (cause 2), independent of any address map or mie/mstatus.
+/// The encoding: `lw` with funct3=7 — reserved per spec (only Zfinx
+/// uses it; RV32IMAC does not have it) => guaranteed illegal-instruction
+/// exception. NOT ebreak: a debug module with dcsr.ebreakm=1 could
+/// route ebreak to debug-mode HALT (no debugger => core dead => the
+/// fire's restore can't reload the WM => itx WiFi lost). Illegal
+/// instructions never route to debug mode. With TEST_ARM set, the
+/// handler records the exception (cause 2), duplicates the context to
+/// st[17]/st[18], redirects mepc to this function's return point (the
+/// saved ra), restores all registers and mrets — the resume lands in
+/// _start after the call.
+#[inline(never)]
+unsafe fn deliberate_fault() {
+    // lw x11, 0(x10) with funct3=7 (reserved) => illegal instruction.
+    // NO `nomem` option: fw30's `nomem` + no outputs made the asm look
+    // side-effect-free and the compiler DELETED THE CALL (disassembly:
+    // zero `jal ra` in _start; the marker st[16] was written by the
+    // normal return). Without `nomem` the asm may touch memory => the
+    // call is kept. Verify the call exists in the disassembly before
+    // firing.
+    core::arch::asm!(".long 0x00057583", options(nostack, preserves_flags));
+}
+
 /// Set the readiness bits, run the FW-2a capture once with full
 /// diagnostics, then heartbeat forever (self-healing mailbox block).
 ///
@@ -571,6 +763,13 @@ pub unsafe extern "C" fn _start() -> ! {
         bss.write_volatile(0);
         bss = bss.add(1);
     }
+
+    // fw28 (v32): deterministic stack BEFORE the trap handler goes live —
+    // the handler saves x1-x31 sp-relative ([sp-128, sp) = free stack
+    // space; the interrupted frame sits ABOVE sp per the RISC-V ABI).
+    // wm0.ld reserves .stack (NOLOAD, 4 KiB) above .bss; _stack_top is
+    // its top. The bootloader's sp is unknown.
+    core::arch::asm!("la sp, {st}", st = sym _stack_top, options(nostack));
 
     // Install the trap handler FIRST: from here on any fault is recorded
     // in the mailbox instead of killing the core silently (mtvec
@@ -604,7 +803,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_001F); // generation v14 (fw26)
+    stw(6, 0x2000_0023); // generation v14 (fw26)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -777,16 +976,33 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(58, sweep.len() as u32);
     stw(67, 0xDE79_27AA); // sweep-buffer magic
 
-    // fw27 (v31): SELF-MSIP — assert mip.msip (bit 3) ourselves, then
-    // unmask MSIE. fw26's boot had no MSIP (the MCU's assertion is
-    // intermittent), leaving the handler's record+resume path dormant.
-    // If the core's MSIP is software-writable the trap is deterministic:
-    // st[66]=1 + st[59]=0x80000003 + HB advancing across reads = the
-    // FW-1 "park vs resume" answer (resume works). If st[66]=0, MSIP is
-    // MCU-only (software writes ignored) and the command-location RE
-    // stays the FW-1 path. One capture by design: the handler clears
-    // per-source mie; nothing re-arms it this boot.
+    // fw29 (v33): deterministic handler tests — replacing v31's
+    // self-MSIP as the PRIMARY proof vehicle. fw28 showed the
+    // self-assert produced no trap (st[66]=0, HB advancing, handler
+    // dormant): mip.msip software-writes are a no-op on this core and
+    // fw27's MSIP was the MCU's intermittent assertion. Exceptions
+    // trap regardless of mie/mstatus — deterministic.
+    //
+    // Part 1: mip.msip writability probe — self-assert, read back,
+    // record to st[15] (bit3=1 => writable; 0 => RO, confirming fw27's
+    // MSIP was MCU-origin). The assert also arms part 3.
     core::arch::asm!("li t0, 8", "csrrs x0, mip, t0", out("t0") _, options(nostack));
+    let mip_rd: usize;
+    core::arch::asm!("csrr {m}, mip", m = out(reg) mip_rd, options(nostack, preserves_flags));
+    stw(15, mip_rd as u32);
+    // Part 2: deliberate one-shot exception — the handler (TEST_ARM
+    // fixup path) records it (st[59..66] + duplicate st[17]/st[18]),
+    // redirects mepc to deliberate_fault's return point, restores and
+    // mrets; st[16] is written ONLY if the resume landed.
+    TEST_ARM = 1;
+    deliberate_fault();
+    TEST_ARM = 0;
+    stw(16, 0xFA92_7AA1);
+    // Part 3: unmask MSIE — if mip.msip is writable, part 1's assert
+    // is pending and the interrupt path (v32 preserve+resume) fires
+    // deterministically (st[66] -> 2, st[59] -> 0x80000003); if an
+    // MCU MSIP is also pending (intermittent), same path. Either way
+    // the resume is register-preserving now. One capture per path.
     core::arch::asm!("li t0, 8", "csrw mie, t0", out("t0") _, options(nostack));
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -805,7 +1021,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_001F);
+        stw(6, 0x2000_0023);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
@@ -835,4 +1051,8 @@ fn panic(_info: &PanicInfo) -> ! {
 unsafe extern "C" {
     static __bss_start: u8;
     static __bss_end: u8;
+    /// fw28 (v32): top of wm0.ld's .stack (NOLOAD, 4 KiB above .bss) —
+    /// an absolute linker symbol; `la sp, _stack_top` initializes the
+    /// stack for the register-saving trap handler.
+    static _stack_top: u8;
 }
