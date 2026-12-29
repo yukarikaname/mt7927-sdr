@@ -141,6 +141,61 @@ shifts across reloads; glob it):
 `wr` (allowlisted mailbox/ring doorbells), `window`, `physcfg`, `dance`.
 The module is debug-only; not loaded in the normal SDR flow.
 
+## WFDMA0 / MCU_DMA0 (event path + host export)
+
+Two faces of the same WFDMA-family block (mcu_dma.h + mt792x_regs.h,
+driver-authoritative):
+
+| Side | Address | Host view (rawbar) | Role |
+|:--|:--|:--|:--|
+| MCU_DMA0 | 0x54000000 | BAR0 0x002000-0x007fff (allowlisted) | WM->host event DMA (TX0 ring feeds host WFDMA0 RX0) + PDA |
+| host WFDMA0 | 0x0d4000 | BAR0 0x0d4000-0x0d7fff (allowlisted) | host RX (events in) + host TX (MCU commands out) |
+
+Key registers (family layout, same offsets both sides unless noted):
+
+| Off | Register | Notes |
+|:--|:--|:--|
+| 0x100 | RST / CONN_HIF_RST | HIF_LOGIC_RST_N bit4, DMASHDL_RST_N bit5 |
+| 0x110 (MCU) / 0x200 (host) | INT_STA | MCU side: 0 clean; bits 16/17 = TX/RX timeout (stranded-descriptor wedge). Host side: bit 29 = MCU2HOST_SW_INT |
+| 0x114 | INT_ENA | |
+| 0x1f0 (host) | **MT_MCU_CMD** | host->MCU command: WAKE_RX_PCIE bit0, STOP_DMA_FW_RELOAD bit1, STOP_DMA bit2, RESET_DONE bit3, RECOVERY_DONE bit4, NORMAL_STATE bit5 |
+| 0x1f4 (host) | MCU2HOST_SW_INT_ENA | bit 29 |
+| 0x208 | GLO_CFG | bit0 TX_DMA_EN, bit1 TX_BUSY, bit2 RX_DMA_EN, bit3 RX_BUSY, bit6 TX_WB_DDONE, bit24 CSR_SW_RST, bit26 ADDR_EXT_EN, bit30 CLK_GATE_DIS. mt7927_wfdma_setup sets ADDR_EXT_EN + FW_DWLD_BYPASS_DMASHDL(bit9) |
+| 0x20c / 0x280 | RST_DTX_PTR / RST_DRX_PTR | one bit per TX ring / RX ring |
+| 0x284 | INFO (MCU side, RO) | [7:0] TX rings, [15:8] RX rings, bit31 PDA_EXIST |
+| 0x2b0 | GLO_CFG_EXT0 | max prefetch + DMAD prefetch threshold |
+| 0x300+0x10n | TX ring n: BASE/CNT/CIDX/DIDX | CNT[11:0]=count, [19:16]=base_ext; DIDX RO |
+| 0x500+0x10n | RX ring n: BASE/CNT/CIDX/DIDX | |
+| 0x600+4n / 0x680+4n | TX / RX ring EXT_CTRL | [31:16] prefetch base, [7:0] depth |
+
+**TX0 publish recipe (measured on MT7996, mcu_dma.h):** 16-byte
+descriptor — w0 = raw 32-bit MCU payload address, w1[29:16] = length
+(max 16383 B), w1 bit30 = LS0, bit31 = DDONE (HW). Publish: write w0,
+then the w1 halfword with DDONE clear, `fence w,w`, advance CIDX. At
+most entries-1 in flight; completion tracked by DIDX (not DDONE).
+TX0 reads directly: UMAC pool, WM ULM2, WM patch SRAM (0x0090d000,
+0x00910000-0x00915fff), WA DLM; CPU-written cacheable data needs a
+D-cache write-back first. Live config on MT7996: 8 descriptors at
+ULM2 0x0223fd40; fw33/fw34 saw that area bit-flip between MT6639
+boots (the event ring is live in the vendor era).
+
+**Path structure:** host driver -> MT_MCU_CMD + tx_mcu ring (WFDMA0
+TX) -> MCU patch -> WM (MSIP + command, location in the encrypted
+patch domain) ; WM events -> MCU_DMA0 TX0 -> host WFDMA0 RX0 (rx_mcu
+ring, MT_RXQ_MCU). MEM_DMA (engine 1, 0x58000000): local TX0->RX0
+transfers measured at 7.2 us for 8 KiB pool->DSP DTCM without a CPU
+copy (MT7996).
+
+**HAZARDS (mcu_dma.h, measured):** stopping a capture producer before
+TX0 drains strands the last descriptor -> TX timeout bits 16/17 -> WM
+wedged (REG_ACCESS dead) until firmware reload — always drain first.
+A descriptor redirected to a PCIe-unreachable bus address kills the MCU
+command path until RESET_MT + reload. PCIe ASPM cuts TX0 throughput
+~5x. ROM reclaim hangs on 72-byte (non-16-aligned) frames.
+
+**fw35 (2026-12-29):** host-side survey of both faces (no wm0, no
+image) — results in firmware/README.md.
+
 ## Negative results (do not retry)
 
 - Host `writel` to SYSRAM window, MISC upper bits, WF registers:
