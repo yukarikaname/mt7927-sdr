@@ -184,8 +184,11 @@ mid-stream EVEN-region position = **real attenuation** (noise std
 blanks" invariant was REFAMED by fw20 as ODD-REGION blanking (k=1/k=3
 all-zero with no CSD writes — even regions k=0/k=2 carry data in every
 fire; multi-region work uses even regions only); priming-time force ≈
-no effect; amplification side unproven — leads: w1700k AGC-table port
-+0xdc with vendor values, LNA-up/LPF-down combos), **rate law DONE
+no effect; **amplification CONFIRMED (fw24: +0xc4 AB(4,2) LNA=4 max —
+same-boot lo std 9.9→68.0 = 6.9×, hi ~3× vs the fw20 baseline; gain
+control works BOTH sides — LNA=2 attenuates ~10×, LNA=4 amplifies ~3-7×,
+AGC between; on the noise floor since tuning is blocked, but the
+mechanism is ready for when tuning arrives)**, **rate law DONE
 (fw20)**: poll-spin timing over m=3,2,1,0 gives 78:38:20:10 ≈ **8:4:2:1
 — the MT7996 four-level law reproduces exactly** (the pump-era
 two-level split was an OP_PCOUNT artifact); the 40-MSps-at-m=3

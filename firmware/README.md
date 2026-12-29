@@ -562,6 +562,33 @@ reference-comparison table in `docs/roadmap.md`).
   (read the command + MRET) instead of masking/parking — the command
   location/mechanism is the next RE step.**
 
+- **fw24 (2026-12-29): GAIN AMPLIFICATION CONFIRMED — +0xc4 RXGAIN
+  force controls capture amplitude on BOTH sides.** v28 ran k=0 baseline
+  (packer off, m=3), then +0xc4 = AB(4,2) (LNA=4 max, LPF=2 narrow,
+  chain 0), then k=2 capture. Same-boot std comparison:
+
+  | capture | hi std | lo std | mu |
+  |:--|--:|--:|--:|
+  | k=0 baseline (no force) | 721.8 (boot-anomalous dropouts) | **9.9** | 16339 |
+  | k=2 AB(4,2) force | 71.4 | **68.0** | 16138 |
+
+  **The lo half amplified 6.9× (9.9 → 68.0) within the same boot** — a
+  clean comparison (k=0's lo half is normal; only its hi half hit the
+  boot-specific dropout anomaly seen in fw18, and k=0 precedes the force
+  write so the force cannot have caused it). The hi half is ~3× vs the
+  fw20 clean baseline (23.3 → 71.4). The mean dropped slightly
+  (16339 → 16138) and the low edge extended (0x3f01 → 0x3e32) while the
+  high edge clipped near the ceiling (0x3fd5) — asymmetric amplification
+  against the DC-pedestal/14-bit-ceiling, as predicted. **With fw16-18's
+  AB(2,4) attenuation (std 2.1/1.7), the +0xc4 RXGAIN force now controls
+  capture amplitude on both sides: LNA=2 attenuates (~10× below AGC
+  baseline), LNA=4 amplifies (~3-7× above), AGC baseline between.** This
+  is on the noise floor (tuning still blocked — no bridge), so it
+  amplifies noise, not signal; but the gain MECHANISM works and is ready
+  for when tuning arrives. Spin counts identical (st[14]=st[15]=78) —
+  gain doesn't change the sample rate. wm0 alive, MSIE masked (no park),
+  gen 0x2000001C, zero traps.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

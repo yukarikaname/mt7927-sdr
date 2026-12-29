@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v27).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v28).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -82,7 +82,10 @@
 //! interrupts (mie MSIE) before the heartbeat loop; the trap handler
 //! masks mie first (clean park) and records cause+mepc into the mailbox.
 //! An MSIP (0x80000003, the fw0r MCU->WM signal) => mailbox[4]=0xA0000003
-//! + mailbox[5]=mepc; none => HB keeps ticking, mailbox[4]/[5]=0.
+//! and mailbox[5]=mepc; none => HB keeps ticking, mailbox[4]/[5]=0.
+//! v28 (fw24): gain-amplification test — packer OFF (clean baseline),
+//! k=0 baseline then +0xc4 AB(4,2) force (chain 0, LNA max) then k=2
+//! capture; compare std. MSIE left masked (fw23's MSIP observation done).
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -227,8 +230,8 @@ const MB: u32 = 0x0040_83c0;
 ///   st[13] MAC-clock readback (v15/fw10: 0x820e3000 after the guarded
 ///          0x100 store — 0x100 = write+read work; 0 = reads gated or
 ///          the store missed; a trap instead parks in the mailbox record)
-///   st[14] poll-spin count of the single capture (v26/fw22: 64->128
-///          packer, m=3; the packer may change the beat rate/duration)
+///   st[14]/st[15] poll-spin counts (v28/fw24: k=0 baseline, k=2 with
+///          the +0xc4 AB(4,2) force; the gain-amplification test)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -512,7 +515,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_001B); // generation v12
+    stw(6, 0x2000_001C); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -537,12 +540,10 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(DFE_MUX2, 0);
     wr(ICAP_CR0, 0); // SW_RST_B pulse + IDLE
     wr(ICAP_CR0, ICAP_IDLE);
-    // fw22 (v26): 64->128 packer (CR10 bit16, iq_format.h:51 /
-    // icap.h:245 MT7996_ICAP_CR10_64B_128B_EN "first 2 words") — packs
-    // path 0's t..t+3 into w0..w3 (path 1 dropped): the odd (path-1)
-    // region gets path-0 t+2,t+3 instead of zero, AND each beat carries
-    // 4 path-0 samples (2x samples per capture).
-    rmw(ICAP_CR10, ICAP_PACK_MASK, 1 << 16);
+    // fw24 (v28): packers OFF — clean baseline comparable to the fw12/
+    // fw20 noise-floor stats (std ~11-31). (fw22 proved the 64->128
+    // packer: CR10 bit16, 2x density; not needed for the gain test.)
+    rmw(ICAP_CR10, ICAP_PACK_MASK, 0);
     // fw22 (v26): back to WINDOW mode (fw21 validated the pool recipe;
     // this fire tests the packer in the window's even/odd regions, which
     // pool mode's stride-4 layout would obscure).
@@ -571,25 +572,29 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
-    // --- fw22 (v26): single bounded capture (k=0, m=3) WITH the 64->128
-    // packer. Beats 0..255: low 64 bits (w0,w1 = path 0 t,t+1) -> page 0
-    // (region k=0, host 0x094000); high 64 bits (w2,w3 = path 0 t+2,t+3
-    // with the packer, vs path 1 = zero without it) -> page 1 (region
-    // k=1, host 0x095000). The fire script reads BOTH regions: k=1 going
-    // from zero (fw20) to noise-floor data confirms the packer packs
-    // path-0 t+2,t+3 into the high half AND doubles samples per beat.
+    // --- fw24 (v28): gain-amplification test. k=0 baseline (even region,
+    // path 0, m=3, packer off), then +0xc4 RXGAIN force AB(4,2) chain 0
+    // (LNA=4 max, LPF=2 narrow), then k=2 capture (even region, path 0,
+    // m=3). Compare std(k=2) vs std(k=0): higher => amplification (the
+    // fw16-18 attenuation was AB(2,4), LNA=2 mid; LNA=4 max should swing
+    // the other way unless the DC pedestal near the 14-bit ceiling clips
+    // it). Spin counts -> st[14]/st[15] (self-healed after grant release).
     let (cr9, ok, s0) = sub_capture_m(0, 3);
     let c0 = cr9 | if ok { 0 } else { 0x4000_0000 };
     mb(1, c0);
     stw(14, s0);
-    stw(4, 0x1000_0005); // M5: capture done
+    stw(4, 0x1000_0005); // M5: baseline capture done
     mb(0, STEP_CR9);
 
-    // Free-run regression: CR9 movement after a delay (bounded era: none).
-    for _ in 0..(1 << 16) {
-        core::hint::spin_loop();
-    }
-    mb(2, ICAP_CR9.read_volatile());
+    // force write: +0xc4 = AB(4,2), chain 0 only (0x83010000 is not a
+    // CSD base on MT6639 — fw18). Mid-stream, even-region target (k=2).
+    gain_write0(0xc4, csd_force(4, 2));
+
+    let (cr9, ok, s2) = sub_capture_m(2, 3);
+    let c2 = cr9 | if ok { 0 } else { 0x4000_0000 };
+    mb(2, c2);
+    stw(15, s2);
+    mb(0, STEP_CR9);
 
     // Early disarm: CR0 = IDLE (EN=0), then readback. Per-pass st[9]/
     // st[10] re-reads show whether it stopped the engine.
@@ -629,17 +634,9 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(0, STEP_MAC_RD);
     stw(13, mac_rd);
 
-    // fw23 (v27): unmask MACHINE SOFTWARE INTERRUPTS (mie MSIE, bit 3)
-    // right before the heartbeat loop — RDY is long set (M2/M3), so a
-    // park here cannot reset-loop the driver. The fw0r observation (wm0
-    // v5/v6 trapped on mcause 0x80000003 during the first spin) says the
-    // MCU/patch signals the WM core this way — the host-command delivery
-    // path. If an MSIP fires (driver commands during the fire's wait),
-    // the trap handler records cause+mepc into the mailbox and parks:
-    // mailbox[4] = 0xA0000003 (0x80000003 | 0x20000000 tag) confirms it,
-    // mailbox[5] = mepc shows where wm0 was. No interrupt => wm0 keeps
-    // spinning (living-block HB ticks) and mailbox[4]/[5] stay 0.
-    core::arch::asm!("li t0, 8", "csrw mie, t0", options(nostack));
+    // fw24 (v28): MSIP observation done (fw23) — MSIE left MASKED for a
+    // clean gain test: wm0 loops normally, the self-heal runs, and the
+    // living block (incl. the st[14]/st[15] spin counts) is readable.
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -657,13 +654,14 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_001B);
+        stw(6, 0x2000_001C);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
         stw(12, 0xDE79_27AA);
         stw(13, mac_rd);
         stw(14, s0);
+        stw(15, s2);
         // Spin delay (~2^20 iterations) instead of `wfi`: with no
         // interrupt sources wired in FW-0 a wfi would park the core and
         // freeze the heartbeat, making liveness unobservable from the

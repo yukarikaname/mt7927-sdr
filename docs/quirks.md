@@ -416,7 +416,7 @@
   Still true: check the mailbox CR9 stamp (slot 1, |0x40000000 =
   timeout) before trusting any fire's window content.
 
-- **CSD gain on MT6639: robust blanking invariants, control UNRESOLVED
+- **CSD gain on MT6639: control DEMONSTRATED both sides — attenuation (fw16-18) + amplification (fw24); blanking invariants resolved
   (fw13–fw19, 2026-12-29, six fires).** The mt7922-sdr gain template
   (+0xc4 RXGAIN force, +0x108 RFDGC, +0x150, +0xd0) reaches the capture
   path (writes land; the CSD space is live for wm0) but:
@@ -430,6 +430,18 @@
      across three boots (fw16/17/18 k=2). +0xc4 force in second-sequence
      position = usable amplitude control (attenuation side); the blank
      has a workaround (dummy write first).**
+  2b. **AMPLIFICATION confirmed (fw24, 2026-12-29): +0xc4 = AB(4,2)
+     (LNA=4 max, LPF=2 narrow) AMPLIFIES — same-boot lo std 9.9
+     (baseline) -> 68.0 (force) = 6.9x, hi ~3x vs the fw20 clean
+     baseline (23.3 -> 71.4); mu drops slightly (16339->16138), the low
+     edge extends (0x3f01->0x3e32), the high edge clips near the ceiling
+     (0x3fd5) — asymmetric against the DC-pedestal/14-bit ceiling. With
+     the AB(2,4) attenuation (item 2), +0xc4 RXGAIN now controls capture
+     amplitude on BOTH sides: LNA=2 attenuates (~10x below AGC baseline),
+     LNA=4 amplifies (~3-7x above), AGC between. On the noise floor
+     (tuning still blocked) — amplifies noise, not signal, but the gain
+     MECHANISM works and is ready for when tuning arrives. Spin counts
+     identical (st[14]=st[15]=78) — gain doesn't change the sample rate.**
   3. +0x108 (AGC_RFDGC, "gain units not decoded" per w1700k) MAX =
      blank; =0 restores clean baseline.
   4. Priming-time force ≈ clean baseline (fw19 uniq 484 vs 440–444;
