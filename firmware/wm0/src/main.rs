@@ -102,6 +102,18 @@
 //! ~157 expected. Compare std(k0)/std(k1)/std(k2): a change beyond the
 //! boot spread => the SX write moved the LO; readbacks discriminate
 //! write-landed vs read-gated. MSIE stays masked.
+//! v30 (fw26): read-map sweep + MSIP resume proof. fw25 unlocked
+//! MCU-side 0x83 reads — this fire maps the synth-adjacent space: 38
+//! reads (controls, w1700k-documented RFINTF offsets, three speculative
+//! mt7922 A-die mirrors at +0x7184/+0x7c04/+0x7c68, SX chain-0
+//! 0xfc00..0x3c, SX chain-1 0x8301fc00..0x1c READ-only) into living
+//! block st[20..57], per-read progress st[58] (hang => fatal index).
+//! Plus: one k=0 baseline capture (packer ON, m=3 — same config as
+//! fw25's k=0) to test whether fw25's clipped/bimodal state was
+//! transient; and MSIE unmasked after the sweep so fw23's boot-pending
+//! MSIP traps into the NEW handler: interrupts record the full context
+//! (mcause/mepc/mscratch/a0-a3 -> st[59..65], count st[66]) and MRET-
+//! resume (the FW-1 "park vs resume" answer); exceptions still park.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -217,10 +229,8 @@ fn rom_fw_state_set(_value: u32) {
 ///          written — exp233)
 ///   mb[7]  magic 0xDE7927AA (v11; fresh-run stamp — the load-cycle power
 ///          reset does NOT clear SYSRAM, fw0q/fw0s)
-///   mb[8]..mb[15]  fw25 (v29) MCU-side 0x83 READ probe, stamped
-///          STEP_RD+i: [8] MAC-clock ctrl, [9] DFE_MUX ctrl, [10] CSD
-///          +0xc4, [11] SX0_FREQ post-restore, [12] SX0_PARAM, [13]
-///          SX1_FREQ_KHZ, [14] RFINTF_7268, [15] TRX_CLK
+///   mb[8]..mb[15]  fw25 (v29) read-probe slots — cleared at fresh-run
+///          by v30+ (the fw26 sweep moved to living-block st[20..67])
 const MB: u32 = 0x0040_83c0;
 
 /// Living marker block: MCU 0x00417740 = host BAR0 0x097740 — the
@@ -239,7 +249,7 @@ const MB: u32 = 0x0040_83c0;
 ///   st[3]  M4 0x10000004  after the priming sequence
 ///   st[4]  M5 0x10000005  after capture k=0
 ///   st[5]  M6 0x10000006  all stamps in, heartbeat loop running
-///   st[6]  generation 0x2000001D (v13/fw25)
+///   st[6]  generation 0x2000001E (v14/fw26)
 ///   st[7]  HB counter (changing between host reads = alive)
 ///   st[8]  trap cause | 0x20000000 (local copy; mailbox is primary)
 ///   st[9]  trap epc    | 0x30000000 (local copy)
@@ -249,11 +259,17 @@ const MB: u32 = 0x0040_83c0;
 ///   st[13] MAC-clock readback (v15/fw10: 0x820e3000 after the guarded
 ///          0x100 store — 0x100 = write+read work; 0 = reads gated or
 ///          the store missed; a trap instead parks in the mailbox record)
-///   st[14]/st[15]/st[16] poll-spin counts (v29/fw25: captures k=0/k=1/
-///          k=2, packer ON m=3 — ~157 each expected, fw22)
-///   st[17]/st[18]/st[19] SX0_FREQ_KHZ readbacks (v29/fw25: after the
-///          2437000 / 5180000 / 0-restore writes — the written value
-///          reading back = writes AND MCU-side 0x83 reads both work)
+///   st[14] poll-spin count (v30/fw26: the k=0 baseline capture, packer
+///          ON m=3 — ~157 expected, fw22)
+///   st[15..19] retired (fw25's spins/SX readbacks; cleared at fresh-run)
+///   st[20..57] fw26 (v30) 0x83 read-map sweep values (38 addresses,
+///          order in the `sweep` array; controls first, SX chain-1 last)
+///   st[58] sweep progress: stamped i BEFORE read i; 38 = all done;
+///          a bus hang freezes it at the fatal index
+///   st[59..65] trap context (v30/fw26 interrupt path): mcause, mepc,
+///          mscratch, a0..a3
+///   st[66] interrupt count (v30/fw26: MSIP fires recorded)
+///   st[67] sweep-buffer magic 0xDE7927AA (one-shot, after the sweep)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -367,32 +383,10 @@ const fn csd_force(lna: u32, lpf: u32) -> u32 {
 #[allow(dead_code)] // fw15: +0x150 force-D test
 const CSD_FORCE_D: u32 = 0x8000_0000 | (4 << 20); // +0x150
 
-// fw25 (v29): SX synthesizer record + RFINTF probe addresses. w1700k
-// phy.h: MT7996_PHY_SX0_FREQ_KHZ(band) = CHAIN_REG(band, 0, 0xfc00) —
-// the WM's SX tune stores the LO frequency in kHz there ("used as
-// storage, not control", but the only public synth handle; sxchan.h's
-// actual synthesizer words are not published). band 0 chain 0 =>
-// 0x8300fc00. SX0_PARAM +0xfc04, SX1_FREQ_KHZ +0xfc08. RFINTF (per
-// w1700k, chain+0x7000): TRX_CLK +0x7254 (clock enables), +0x7268
-// (role [guess] on MT7996 — probed for existence on MT6639).
-const SX0_FREQ: u32 = 0x8300_fc00;
-const SX_F_CH6: u32 = 2_437_000; // kHz — mt7922-sdr's default tune freq
-const SX_F_CH36: u32 = 5_180_000; // kHz — 5 GHz, far from ch6
-/// fw25: settle after an SX write — synth lock (VCO band search) can
-/// take ~ms; 1<<18 spin_loop iterations (~ms at WM-core clocks) between
-/// the write and the next capture/readback.
-const SX_SETTLE: u32 = 1 << 18;
-
-// fw25 step stamps for the SX write/readback interleave and the 0x83
-// read probe (0x20+i per probe read; a bus hang freezes the step at the
-// fatal address).
-const STEP_SXW1: u32 = 0x10;
-const STEP_SXR1: u32 = 0x11;
-const STEP_SXW2: u32 = 0x12;
-const STEP_SXR2: u32 = 0x13;
-const STEP_SXW3: u32 = 0x14;
-const STEP_SXR3: u32 = 0x15;
-const STEP_RD: u32 = 0x20;
+// fw26 (v30): step stamp for the 0x83 read-map sweep (the sweep's own
+// per-read progress lives in living-block st[58]; a bus hang freezes it
+// at the fatal index).
+const STEP_SWEEP: u32 = 0x30;
 
 static mut HB: u32 = 0;
 
@@ -427,18 +421,30 @@ unsafe fn rmw(a: *mut u32, clr: u32, set: u32) {
 /// there and v11 gave it stride-8 addressing).
 #[no_mangle]
 unsafe extern "C" fn trap_handler() {
-    // fw23 (v27): mask ALL interrupts first — a clean park. With MSIE
-    // unmasked (fw23 enables it before the heartbeat loop), a pending
-    // MSIP would otherwise wake the wfi park loop; masking mie makes the
-    // park stick and the mailbox record durable.
+    // fw23 (v27): mask ALL per-source interrupts first. For exceptions
+    // this makes the park stick; for fw26's interrupts it also guarantees
+    // the MRET resume cannot re-trap (a level-pending MSIP needs its
+    // per-source enable, which stays clear until something re-arms it).
     core::arch::asm!("csrw mie, zero", options(nostack));
     let cause: usize;
     let epc: usize;
+    let scratch: usize;
+    let (a0, a1, a2, a3): (usize, usize, usize, usize);
     core::arch::asm!(
         "csrr {cause}, mcause",
         "csrr {epc}, mepc",
+        "csrr {scratch}, mscratch",
+        "mv {a0}, a0",
+        "mv {a1}, a1",
+        "mv {a2}, a2",
+        "mv {a3}, a3",
         cause = out(reg) cause,
         epc = out(reg) epc,
+        scratch = out(reg) scratch,
+        a0 = out(reg) a0,
+        a1 = out(reg) a1,
+        a2 = out(reg) a2,
+        a3 = out(reg) a3,
         options(nostack, preserves_flags),
     );
     ((MB + 4 * 8) as *mut u32).write_volatile((cause as u32) | 0x2000_0000);
@@ -446,6 +452,28 @@ unsafe extern "C" fn trap_handler() {
     // Local copies in the living block (primary record = mailbox).
     ST.add(8).write_volatile((cause as u32) | 0x2000_0000);
     ST.add(9).write_volatile((epc as u32) | 0x3000_0000);
+    if cause & 0x8000_0000 != 0 {
+        // fw26 (v30): INTERRUPT — record the full trap context into the
+        // living block (st[59..65]) + count (st[66]), then MRET-resume:
+        // the FW-1 service question "park vs resume" answered on silicon.
+        // Per-source mie is already clear above, so resume is safe even
+        // with a level-pending MSIP; one capture per boot by design.
+        ST.add(59).write_volatile(cause as u32);
+        ST.add(60).write_volatile(epc as u32);
+        ST.add(61).write_volatile(scratch as u32);
+        ST.add(62).write_volatile(a0 as u32);
+        ST.add(63).write_volatile(a1 as u32);
+        ST.add(64).write_volatile(a2 as u32);
+        ST.add(65).write_volatile(a3 as u32);
+        let n = ST.add(66).read_volatile();
+        ST.add(66).write_volatile(n.wrapping_add(1));
+        core::arch::asm!("mret", options(nostack));
+        // mret transfers control to mepc; unreachable.
+        loop {
+            core::arch::asm!("wfi", options(nostack));
+        }
+    }
+    // Exception: park (fw23 behavior — record durable, core halted).
     loop {
         core::arch::asm!("wfi", options(nostack));
     }
@@ -563,10 +591,21 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(4, 0); // clear stale trap cause
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
+              // fw26 (v30): clear the fw25 read-probe slots (SYSRAM survives the
+              // load cycle — stale values would confuse the host decode).
+    for slot in 8..16 {
+        mb(slot, 0);
+    }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_001D); // generation v13 (fw25)
+    stw(6, 0x2000_001E); // generation v14 (fw26)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
+               // fw26 (v30): clear the stale one-shot living-block slots — the
+               // retired v29 SX readbacks [15..19], the sweep values [20..57],
+               // progress [58], the trap context [59..66] and the buffer magic [67].
+    for slot in 15..=67 {
+        stw(slot, 0);
+    }
     stw(0, 0x1000_0001); // M1: entered _start
 
     // Readiness: FW_PWR_ON | FW_N9_ON so the driver's N9_RDY poll passes.
@@ -623,64 +662,17 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
-    // --- fw25 (v29): SX tuning probe. k=0 baseline (packer ON, m=3),
-    // then SX0_FREQ_KHZ = 2437000 (ch6) + settle + readback, k=1 capture
-    // (odd region — path-0 data under the packer, fw22), write 5180000
-    // (ch36) + readback, k=2 capture, restore 0 + readback. Compare
-    // std(k0)/std(k1)/std(k2): a change beyond the boot spread => the SX
-    // write moved the LO; the readbacks (st[17..19]) discriminate
-    // write-landed vs read-gated. Every read is step-stamped (STEP_SXR*)
-    // — a 0x83 read bus-hang parks the sequence at a known address with
-    // everything before it durable in the mailbox.
+    // --- fw26 (v30): clean re-baseline capture. k=0 with the SAME
+    // config as fw25's k=0 (packer ON, m=3): the comparison says whether
+    // fw25's clipped/bimodal capture state was transient boot-state (its
+    // prime suspect: residual analog gain from fw24's LNA=4 force) or
+    // persistent. No CSD/SX writes this fire — pure baseline + sweep.
     let (cr9, ok, s0) = sub_capture_m(0, 3);
     let c0 = cr9 | if ok { 0 } else { 0x4000_0000 };
     mb(1, c0);
     stw(14, s0);
     stw(4, 0x1000_0005); // M5: baseline capture done
     mb(0, STEP_CR9);
-
-    // SX write #1: 2437 MHz (ch6). Chain-0 block only (0x8300fc00 =
-    // band-0 chain-0 per w1700k CHAIN_REG; no chain-1 writes — fw18).
-    mb(0, STEP_SXW1);
-    wr(SX0_FREQ as *mut u32, SX_F_CH6);
-    for _ in 0..SX_SETTLE {
-        core::hint::spin_loop();
-    }
-    mb(0, STEP_SXR1);
-    let sx1 = (SX0_FREQ as *const u32).read_volatile();
-    stw(17, sx1);
-
-    let (_, _, s1) = sub_capture_m(1, 3);
-    stw(15, s1);
-    mb(0, STEP_CR9);
-
-    // SX write #2: 5180 MHz (ch36).
-    mb(0, STEP_SXW2);
-    wr(SX0_FREQ as *mut u32, SX_F_CH36);
-    for _ in 0..SX_SETTLE {
-        core::hint::spin_loop();
-    }
-    mb(0, STEP_SXR2);
-    let sx2 = (SX0_FREQ as *const u32).read_volatile();
-    stw(18, sx2);
-
-    let (cr9, ok, s2) = sub_capture_m(2, 3);
-    let c2 = cr9 | if ok { 0 } else { 0x4000_0000 };
-    mb(2, c2);
-    stw(16, s2);
-    mb(0, STEP_CR9);
-
-    // SX restore: 0 (≈ cold state; the vendor WM rewrites this record on
-    // every association tune regardless, and the fire script reloads the
-    // vendor WM afterwards).
-    mb(0, STEP_SXW3);
-    wr(SX0_FREQ as *mut u32, 0);
-    for _ in 0..SX_SETTLE {
-        core::hint::spin_loop();
-    }
-    mb(0, STEP_SXR3);
-    let sx3 = (SX0_FREQ as *const u32).read_volatile();
-    stw(19, sx3);
 
     // Early disarm: CR0 = IDLE (EN=0), then readback. Per-pass st[9]/
     // st[10] re-reads show whether it stopped the engine.
@@ -720,34 +712,71 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(0, STEP_MAC_RD);
     stw(13, mac_rd);
 
-    // --- fw25 (v29): MCU-side 0x83 read probe (mailbox slots [8..15]).
-    // exp254's "0x83 reads gated" was a HOST-side (BAR0) result; the WM
-    // MCU side may read freely (mt7922-sdr's sdr_mcu_op pure-read does
-    // exactly this on MT7922; the ROM's CSD field-insert RMWs 0x830001ac).
-    // Controls first (pages proven wm0-accessible), unknowns last; each
-    // read stamped STEP_RD+i so a bus hang pinpoints the fatal address.
-    // [11] reads SX0 post-restore: 0 => the restore write landed AND the
-    // read works; the original nonzero => writes dropped (or read-gated).
-    mb(0, STEP_RD);
-    mb(8, MAC_CLK0.read_volatile()); // [8] ctrl: MAC-clock page (fw10-readable)
-    mb(0, STEP_RD + 1);
-    mb(9, DFE_MUX.read_volatile()); // [9] ctrl: DFE space (writes proven)
-    mb(0, STEP_RD + 2);
-    mb(10, ((CSD0 + 0xc4) as *const u32).read_volatile()); // [10] CSD gain word
-    mb(0, STEP_RD + 3);
-    mb(11, (SX0_FREQ as *const u32).read_volatile()); // [11] SX0 post-restore
-    mb(0, STEP_RD + 4);
-    mb(12, ((SX0_FREQ + 4) as *const u32).read_volatile()); // [12] SX0_PARAM
-    mb(0, STEP_RD + 5);
-    mb(13, ((SX0_FREQ + 8) as *const u32).read_volatile()); // [13] SX1_FREQ_KHZ
-    mb(0, STEP_RD + 6);
-    mb(14, ((CSD0 + 0x7268) as *const u32).read_volatile()); // [14] RFINTF_7268
-    mb(0, STEP_RD + 7);
-    mb(15, ((CSD0 + 0x7254) as *const u32).read_volatile()); // [15] TRX_CLK
+    // --- fw26 (v30): 0x83 read-map sweep (fw25's unlock: the WM MCU
+    // reads 0x83 fine). 38 addresses -> living block st[20..57]; progress
+    // st[58] stamped BEFORE each read (a bus hang freezes it at the fatal
+    // index; 38 = all done). Controls first, then the w1700k-documented
+    // RFINTF offsets (chain+0x7000 block), three speculative mt7922 A-die
+    // mirrors (0x184 LO-kHz / 0xc04 VCO-band / 0xc68 synth-word mapped
+    // into RFINTF as +0x7184/+0x7c04/+0x7c68), then the SX block:
+    // chain-0 0x8300fc00..0x3c (fw25: 0xfc00 = SX0_FREQ_KHZ storage) and
+    // chain-1 0x8301fc00..0x1c (the CHSET-trigger/DPD-scratch page —
+    // READ-only; the HAZARD is on leaving WRITE values there).
+    let sweep: [u32; 38] = [
+        0x820e_3000,
+        0x8300_00c4, // 0-1 controls: MAC clock, CSD +0xc4
+        0x8300_7240,
+        0x8300_7254,
+        0x8300_7258,
+        0x8300_7268,
+        0x8300_726c,
+        0x8300_728c,
+        0x8300_72f0,
+        0x8300_72f4,
+        0x8300_730c, // 2-10 RFINTF
+        0x8300_7184,
+        0x8300_7c04,
+        0x8300_7c68, // 11-13 A-die mirrors (guess)
+        0x8300_fc00,
+        0x8300_fc04,
+        0x8300_fc08,
+        0x8300_fc0c, // 14-17 SX c0
+        0x8300_fc10,
+        0x8300_fc14,
+        0x8300_fc18,
+        0x8300_fc1c,
+        0x8300_fc20,
+        0x8300_fc24,
+        0x8300_fc28,
+        0x8300_fc2c,
+        0x8300_fc30,
+        0x8300_fc34,
+        0x8300_fc38,
+        0x8300_fc3c, // 14-29 SX c0
+        0x8301_fc00,
+        0x8301_fc04,
+        0x8301_fc08,
+        0x8301_fc0c, // 30-37 SX c1
+        0x8301_fc10,
+        0x8301_fc14,
+        0x8301_fc18,
+        0x8301_fc1c,
+    ];
+    mb(0, STEP_SWEEP);
+    for (i, &a) in sweep.iter().enumerate() {
+        stw(58, i as u32);
+        stw(20 + i, (a as *const u32).read_volatile());
+    }
+    stw(58, sweep.len() as u32);
+    stw(67, 0xDE79_27AA); // sweep-buffer magic
 
-    // fw25 (v29): MSIE left MASKED (fw23's MSIP observation done): wm0
-    // loops normally, the self-heal runs, and the living block (incl. the
-    // st[14..16] spins and st[17..19] SX readbacks) is readable.
+    // fw26 (v30): unmask the machine software interrupt — fw23's
+    // boot-pending MSIP fires at the next instruction boundary. The
+    // handler records the full context (mcause/mepc/mscratch/a0-a3 ->
+    // st[59..65], count st[66]) and MRET-resumes: the FW-1 "park vs
+    // resume" question answered on silicon. One capture by design (the
+    // handler clears per-source mie; nothing re-arms it this boot).
+    core::arch::asm!("li t0, 8", "csrw mie, t0", out("t0") _, options(nostack));
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -765,18 +794,16 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_001D);
+        stw(6, 0x2000_001E);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
         stw(12, 0xDE79_27AA);
         stw(13, mac_rd);
         stw(14, s0);
-        stw(15, s1);
-        stw(16, s2);
-        stw(17, sx1);
-        stw(18, sx2);
-        stw(19, sx3);
+        // fw26 (v30): the sweep buffer (st[20..57]), progress (st[58]),
+        // trap context (st[59..66]) and magic (st[67]) are one-shot —
+        // written after the disarm, when the page is stable; not re-stamped.
         // Spin delay (~2^20 iterations) instead of `wfi`: with no
         // interrupt sources wired in FW-0 a wfi would park the core and
         // freeze the heartbeat, making liveness unobservable from the

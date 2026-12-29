@@ -505,6 +505,25 @@ reference-comparison table in `docs/roadmap.md`).
   export path. **The pool-landing recipe itself is proven: FW-3's
   routing unlock is real.**
 
+  **Pool format decoded (2026-12-29, local analysis of cap_pool.txt —
+  no fire needed).** (1) Structure: EVERY one of the 128 groups is
+  `[d, d, 0, 0]` — w0,w1 = path-0 data, w2,w3 = path-1 zero under the
+  single-chain mask, exactly the iq_format.h beat layout (an earlier
+  "rotating nonzero positions" readout was a sliding-window analysis
+  artifact, not the data). (2) All 16-bit fields are 14-bit values:
+  every half < 0x4000 (hi max 0x3ffe, lo max 0x3f98; bits [15:14] = 0
+  in all 256 data words). (3) The data is REAL: lag-1 autocorrelation
+  hi = 0.542, lo = 0.467 (window noise-floor ac ~0.6; uninitialized
+  RAM would be ~0) — fw21's pool-routing validation stands, the engine
+  wrote genuine correlated IQ. (4) Encoding differs from the window:
+  mu ~7960/8158 ≈ mid-scale (8192) with wide spread (sd ~5300-5800),
+  vs the window's top-edge pedestal (mu ~16340, sd ~10-30 packer-off).
+  So pool mode taps the same real signal path but lands a different
+  bias/packing than the window's; full I/Q decode (which half is I/Q,
+  scaling, bias origin) needs a signal source — on the noise floor the
+  decode stops at "real correlated 14-bit data, mid-scale bias." The
+  WFDMA export path remains the other open FW-3 step.
+
 - **Odd-region blanking RESOLVED (iq_format.h, no fire needed).** The
   beat is the ICAP writer's 128-bit unit: four sample words w0..w3, low
   half (w0,w1) = **path 0**, high half (w2,w3) = **path 1** — and
@@ -628,6 +647,52 @@ reference-comparison table in `docs/roadmap.md`).
   valid). Next fire: clean re-baseline before further tuning work.
   Spins 157/156/157 (packer-ON prediction exact), gen 0x2000001D, HB
   ticking, zero traps, itx restored+connected.
+- **fw26 (2026-12-29): 0x83 read-map sweep — RFINTF = MT7996 layout
+  REGISTER-FOR-REGISTER; SX blocks cold; MSIP intermittent.** v30
+  (554e49f5) swept 38 addresses into living-block st[20..57] with
+  per-read progress st[58] — all 38 completed (st[58]=38, magic
+  st[67]=0xDE7927AA, zero traps, no hangs), then unmasked MSIE.
+  Results:
+
+  1. **RFINTF matches w1700k's MT7996 documentation on every register
+     with a documented value**: 0x83007268 = `0x00080808` (the exact
+     pre-PHY-init read), 0x8300726c = `0x000000f0` ("reads 0xf0
+     before"), 0x8300730c = `0x00020000` ("Observed 0x00020000"),
+     0x8300728c = `0x44464446` (documented write `0x44664447` — same
+     family, nibble variant). The rest read 0 as documented (0x7240
+     CALSEL, 0x7254 TRX_CLK, 0x7258 TTG, 0x72f0/0x72f4 DCE). **MT6639's
+     RFINTF is the MT7996 RFINTF** — the w1700k header set maps onto
+     this chip register-for-register.
+  2. **The mt7922 A-die SPI-port offsets do NOT exist in RFINTF**:
+     0x83007184 (LO-kHz mirror), 0x83007c04 (VCO-band mirror),
+     0x83007c68 (synth-word mirror) all read 0. The A-die tuning
+     interface is genuinely SPI-bridge-only (and the bridge is dead on
+     MT6639, fw2c).
+  3. **SX blocks are cold**: chain-0 0x8300fc00..0xfc3c all zero except
+     0x8300fc20 = 1 (a status bit?); chain-1 0x8301fc00..0x1c all zero
+     — including the CHSET trigger word (0x8301fc00 = 0 = "stock", the
+     HAZARD never armed). Nobody writes the SX records under wm0 (the
+     vendor WM is the only writer, and it does not run).
+  4. **MSIP did not fire this boot** (st[59..66] = 0, mailbox [4]/[5] =
+     0): fw23's assertion is intermittent (MCU-state dependent). The
+     v30 handler (interrupt → record mcause/mepc/mscratch/a0-a3 + count
+     → MRET-resume; exception → park) stayed dormant but is in place.
+     Next FW-1 step: a SELF-MSIP (write mip.msip from wm0) to exercise
+     the record+resume path without depending on the MCU.
+  5. **Baseline capture = a THIRD format state** (packer ON, m=3, same
+     config as fw25's k=0): mid-scale wide — mu 8183/8203, sd
+     5849/5360, lag-1 ac 0.35/0.30, histogram near-uniform with a dip
+     at 0x1C00-0x2400 — statistically ≈ the fw21 POOL format (mu
+     ~8000, sd ~5500, correlated). Across boots we have now seen three
+     capture states: top-edge pedestal (fw20/22/24, mu ~16340 narrow),
+     clipped both-rails (fw25, after fw24's LNA=4 force), mid-scale
+     wide (fw26). The analog/DC state at capture time is BOOT-DEPENDENT
+     residual — **only within-boot comparisons are valid** (now a
+     measurement hazard in quirks too).
+
+  (Script note: fw26.sh's read-1 echo had a line-offset bug — it
+  displayed sweep values st[38..47] instead of st[58..67]; fixed
+  locally, data re-extracted from lb_fw26_1.txt.)
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`

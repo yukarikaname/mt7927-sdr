@@ -382,6 +382,33 @@
   fw25 DID unlock: MCU-side 0x83 reads (see the host-blind entry) +
   the RFINTF map match — the read-map sweep of 0x83007xxx/0x8300fcxx
   is the remaining concrete synth lead.
+  **fw26 executed that sweep (38 reads, all landed, no hangs):** the
+  RFINTF matches w1700k's MT7996 documentation register-for-register
+  (0x7268=0x00080808, 0x726c=0xf0, 0x730c=0x00020000, 0x728c=
+  0x44464446 vs documented write 0x44664447) — but the mt7922 A-die
+  SPI-port offsets (0x184 LO / 0xc04 VCO / 0xc68 synth-word) do NOT
+  exist in RFINTF (0x7184/0x7c04/0x7c68 = 0): the A-die tuning path is
+  bridge-only, and the bridge is dead here. The SX blocks are cold
+  (chain-0 all zero except 0xfc20=1; chain-1 all zero — the CHSET
+  trigger reads stock 0). No synth/lock/frequency-word register found
+  in the swept space; the on-chip synth control stays inside the
+  encrypted WM domain.
+- **The capture DC state is BOOT-DEPENDENT — only within-boot
+  comparisons are valid (fw20–fw26, three distinct states).** The same
+  priming + capture config lands a different analog/DC state per boot:
+  (1) top-edge pedestal — mu ~16340, sd ~10-30, lag-1 ac ~0.6-0.73
+  (fw20 fw22 fw24); (2) clipped both-rails — ~50/50 bimodal at
+  0x0000-0x024B and 0x3D6F-0x3FFF, nothing between (fw25, the boot
+  after fw24's LNA=4 force — prime suspect residual analog gain);
+  (3) mid-scale wide — mu ~8180/8200, sd ~5400-5800, ac ~0.30-0.35,
+  near-uniform histogram (fw26; statistically ≈ the fw21 POOL format).
+  The pedestal sits suspiciously near the 14-bit ceiling (16383), so
+  state (1) may itself be a saturated-DC artifact and state (3) the
+  linear one — unresolved. Consequence: cross-boot std/mu comparisons
+  (e.g. "baseline vs force" across fires) are MEANINGLESS; every gain/
+  rate/tuning test must capture its own baseline in the same boot (the
+  fw24/fw25 within-boot designs). This also explains the fw24 "hi-half
+  dropout anomaly" as state noise, not a force artifact.
 - **The HIF L2 remap dance is dead on MT6639.** L1 ctrl `0x155024`
   writes do not stick (readback 0 after `wr`), and the `0x130000` window
   is fixed-function: identical word patterns for every L2 target
