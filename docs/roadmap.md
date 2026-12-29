@@ -57,16 +57,20 @@ whole WiFi MAC/PHY.
    reachable only via an open firmware (medium term) or a kernel/driver
    change (nl80211 testmode is disabled: `CONFIG_NL80211_TESTMODE` not
    set on the lab kernel).
-2. **Continuous streaming — pool route BLOCKED (measured); design done.**
-   Read-only pool probe (exp263-era, rawbar 0x070000–0x07ffff): the whole
-   64 KiB WF_UMAC_SYSRAM window is live WM data (lower half 144–201
-   nonzero words/1KiB structured; upper half from 0x077000 fully
-   high-entropy 256/256 unique) — **no all-zero offset exists for a
-   bounded ring test**; an ICAP0 pool ring would clobber WM state.
-   Ring-mode host reads alias while CR0.EN=1 (documented hazard). The
-   working path remains cyclic one-shot captures (entry-flow driven).
-   Real streaming needs the medium-term open firmware owning the pool +
-   WFDMA event export (mt7922-sdr architecture), or a driver patch.
+2. **Continuous streaming — pool route VERIFIED under open firmware (fw21, 2026-12-29); format decode + WFDMA export remain.**
+   The exp263-era "pool route BLOCKED" was a VENDOR-WM finding: under
+   the vendor WM the 64 KiB WF_UMAC_SYSRAM pool (rawbar 0x070000–0x07ffff)
+   is live WM data, so an ICAP0 ring would clobber it. **Under wm0 (open
+   firmware) there is no vendor WM to clobber — fw21 ran the cap_route.h
+   pool recipe (GRANT_B=0, WPATH +0x28 bit0=1) and the beats landed in the
+   pool**: nonzero 256/512, uniq 257, clean stride-4 structure (2 data +
+   2 zero padding per 4-word group), engine bounded/deterministic (CR9=
+   0x3fc, spin 78 = window mode). Pool mode also lifts the window grant
+   gating for free. Remaining FW-3: decode the pool's native beat format
+   (values span 0x00130361–0x3ffe3b9d, not the window's noise-floor
+   packing) and the WFDMA event-export path (mt7922-sdr architecture).
+   Ring-mode host reads still alias while CR0.EN=1 (documented hazard) —
+   the bounded trigger→disarm→read cycle avoids it.
 3. **Capture timing / strong signals — RULED OUT as the blocker.**
    Timing was the suspect (captures landing in power-save idle / scan
    hops). Measured negative: with power_save off and a sustained UDP

@@ -439,6 +439,20 @@
   re-prime hypothesis for the mid-stream blank, decoding the uniq-84
   coarse state. Full table: firmware/README fw14–fw19.
 
+- **FW-3 pool routing VALIDATED (fw21, 2026-12-29).** The cap_route.h
+  recipe works on MT6639: GRANT_B = 0 (no window grant needed for the
+  pool), WPATH +0x28 bit0 = 1 (ICAP0 pool write-path; bit10/window off)
+  → beats land in the ICAP0 pool buffer (host 0x070000 = MCU
+  0xe0400000): nonzero 256/512, uniq 257, clean stride-4 structure (2
+  data words + 2 zero padding per 4-word group). The engine stays
+  bounded/deterministic in pool mode (CR9 = 0x3fc, spin 78 = window
+  mode at m=3). Pool mode also lifts the window grant gating for free
+  (GRANT_B = 0 → the living block self-heals without a release step;
+  the window stays untouched — host reads boot-random garbage there).
+  The pool beat format is NOT the window's noise-floor packing (values
+  span 0x00130361–0x3ffe3b9d) — decoding the native layout + the WFDMA
+  export path are the remaining FW-3 steps.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

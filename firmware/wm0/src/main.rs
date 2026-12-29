@@ -1,4 +1,4 @@
-//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v24).
+//! wm0 — open WM-responder firmware for MT6639 (FW-2a diagnostics, v25).
 //!
 //! v11 (fw0w-validated): one-shot diagnostics in STRIDE-8 mailbox slots
 //! (the dead slots are pair-aliased, fw0v — slot k = 0x004083c0 + 8k =
@@ -69,6 +69,11 @@
 //! timing — the bounded engine makes the relative rate law measurable
 //! again (the pump-era OP_PCOUNT saw a two-level {m3,m2} vs {m1,m0}
 //! split, not the MT7996 8:4:2:1 law). No CSD writes (pure sweep).
+//! v25 (fw21): POOL-mode capture per the cap_route.h recipe (+0x28[0]=1
+//! alone, no grant bit) — GRANT_B=0, WPATH bit0 (pool) instead of bit10
+//! (window). Single bounded capture; the fire script reads the ICAP0 pool
+//! buffer at host 0x070000 (= MCU 0xe0400000) to validate the FW-3
+//! pool-landing path. Pool mode also lifts the window grant gating.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -213,9 +218,8 @@ const MB: u32 = 0x0040_83c0;
 ///   st[13] MAC-clock readback (v15/fw10: 0x820e3000 after the guarded
 ///          0x100 store — 0x100 = write+read work; 0 = reads gated or
 ///          the store missed; a trap instead parks in the mailbox record)
-///   st[14..17] RATE0-m spin counts (v24/fw20: k=0..3 at m=3,2,1,0 —
-///          poll-iteration counts proportional to capture duration,
-///          i.e. 1/sample-rate; the relative rate law)
+///   st[14] poll-spin count of the single capture (v25/fw21: pool-mode
+///          capture at m=3; duration ~ 1/sample-rate)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -271,6 +275,7 @@ const ICAP_ARM: u32 = 0x401;
 const ICAP_TRIGGER: u32 = 0x403;
 const ICAP_CAPTURE_BUSY: u32 = 0x2; // CR0 bit1
 const ICAP_PACK_MASK: u32 = 0xf_0000; // CR10 packers (ICAP0 uses none)
+#[allow(dead_code)] // fw21: pool mode writes GRANT_B=0; kept for window mode
 const GRANT_BITS: u32 = 0xff00_0000; // route GRANT_B window banks
 const DFE_MODE_DOMAIN0: u32 = 0x11; // the ONLY strobing mode (exp259/260)
 const DFE_SEL0_STOCK: u32 = 0x14; // stock tap (partly filtered)
@@ -494,7 +499,7 @@ pub unsafe extern "C" fn _start() -> ! {
     mb(5, 0); // clear stale trap epc
     mb(6, 0); // clear stale CR8
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0018); // generation v12
+    stw(6, 0x2000_0019); // generation v12
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
     stw(0, 0x1000_0001); // M1: entered _start
@@ -520,10 +525,15 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(ICAP_CR0, 0); // SW_RST_B pulse + IDLE
     wr(ICAP_CR0, ICAP_IDLE);
     rmw(ICAP_CR10, ICAP_PACK_MASK, 0); // packers off (ICAP0 uses none)
-    wr(ROUTE_GRANT_B, GRANT_BITS); // route type 1: ICAP0 owns the window
+                                       // fw21 (v25): POOL mode per the cap_route.h recipe — "Pool landing
+                                       // (ICAP0 only): +0x28[0] = 1 alone; no grant bit needed." No window
+                                       // grant (GRANT_B = 0 = reset state; also sidesteps the fw0x/fw0y
+                                       // window store-drop gating entirely), ICAP0 pool write-path enable
+                                       // (WPATH bit0), window write-path off (bit10 cleared).
+    wr(ROUTE_GRANT_B, 0);
     rmw(ROUTE_OWNER, 0x38, 0);
     rmw(ROUTE_WINDOW, 0, 0x0200_0000);
-    rmw(ROUTE_WPATH, 0x401, 0x400); // ICAP0 window path, no pool
+    rmw(ROUTE_WPATH, 0x401, 0x001); // fw21: ICAP0 POOL path (bit0), window off
     wr(ICAP_CR5, 0x400); // stop cycle (does not bound the landing)
                          // v10: BN_CLK FULL write (gates + capture) — boundedness hypothesis.
     wr(BN_CLK0, BN_CLK_GATES_CAPTURE);
@@ -545,28 +555,20 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(3, 0x1000_0004); // M4: priming sequence issued
     mb(0, STEP_PRIMED);
 
-    // --- fw20 (v24): RATE0 m-sweep with bounded-engine spin timing.
-    // Four regions k=0..3 at m=3,2,1,0; the poll-spin count IS the
-    // relative capture duration (duration proportional to 1/sample-rate).
-    // No CSD writes (pure rate sweep — the mid-stream blank invariant
-    // applies to CSD writes, not DFE_MUX: fw14-19's k=0 captures followed
-    // DFE_MUX writes cleanly). k=3's capture lands over the marker page
-    // (word 3536) — the self-healing loop restores it after the grant
-    // release (fw0y-proven). Spin counts -> st[14..17] (cached, re-stamped
-    // every pass).
+    // --- fw21 (v25): POOL-mode capture (cap_route.h recipe: +0x28[0]=1
+    // alone, no grant bit). Single bounded capture (k=0, m=3); the beats
+    // should land in the ICAP0 pool buffer (MCU 0xe0400000 = host
+    // 0x070000, "64 KiB ICAP0 pool buffer"), NOT the window. The fire
+    // script reads pool at 0x070000 to validate the FW-3 pool-landing
+    // path. Pool mode also removes the window grant gating: the living
+    // block (in the window) is never gated, so self-heal works without
+    // the release step (kept defensively — GRANT_B is already 0).
     let (cr9, ok, s0) = sub_capture_m(0, 3);
     let c0 = cr9 | if ok { 0 } else { 0x4000_0000 };
     mb(1, c0);
     stw(14, s0);
-    stw(4, 0x1000_0005); // M5: first capture done
+    stw(4, 0x1000_0005); // M5: capture done
     mb(0, STEP_CR9);
-
-    let (_, _, s1) = sub_capture_m(1, 2);
-    stw(15, s1);
-    let (_, _, s2) = sub_capture_m(2, 1);
-    stw(16, s2);
-    let (_, _, s3) = sub_capture_m(3, 0);
-    stw(17, s3);
 
     // Free-run regression: CR9 movement after a delay (bounded era: none).
     for _ in 0..(1 << 16) {
@@ -628,16 +630,13 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0018);
+        stw(6, 0x2000_0019);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
         stw(12, 0xDE79_27AA);
         stw(13, mac_rd);
         stw(14, s0);
-        stw(15, s1);
-        stw(16, s2);
-        stw(17, s3);
         // Spin delay (~2^20 iterations) instead of `wfi`: with no
         // interrupt sources wired in FW-0 a wfi would park the core and
         // freeze the heartbeat, making liveness unobservable from the

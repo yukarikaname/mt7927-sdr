@@ -482,6 +482,29 @@ reference-comparison table in `docs/roadmap.md`).
   are banks 2,3 / 6,7 = beat words 2,3 — the investigation handle for
   why bounded captures there land zero while free-run (fw0u) filled them.
 
+- **fw21 (2026-12-29): FW-3 POOL ROUTING VALIDATED.** v25 ran the
+  cap_route.h pool recipe — GRANT_B = 0 (no window grant), WPATH bit0
+  (ICAP0 pool write-path) instead of bit10 (window) — and a single
+  bounded capture. Result: **the beats landed in the ICAP0 pool buffer**
+  (host 0x070000 = MCU 0xe0400000): nonzero 256/512, uniq 257, in a
+  clean **stride-4 structure** (positions 0,1,4,5,8,9… = 2 data words +
+  2 zero padding per 4-word group, 128 data pairs). The engine stayed
+  bounded and deterministic in pool mode (CR9 = 0x3fc, spin count 78 —
+  identical to window mode at m=3). Pool mode also **lifts the window
+  grant gating for free**: GRANT_B = 0 throughout, so the living block
+  (in the window) self-heals without any release step, and the window
+  itself stays untouched (host reads boot-random SYSRAM garbage there —
+  the engine wrote only the pool). wm0 alive, zero traps, MAC-clock
+  persisted (st[13] = 0x100), HB ticking.
+
+  The pool beat format is NOT the window's clean noise-floor packing
+  (pool values span 0x00130361–0x3ffe3b9d — a mix of ~0x3e-range and
+  ~0x00-range words); decoding the pool's native beat layout (the
+  stride-4 2-data + 2-padding structure, and whether each data word is
+  a packed 14-bit I/Q pair) is the next FW-3 step, alongside the WFDMA
+  export path. **The pool-landing recipe itself is proven: FW-3's
+  routing unlock is real.**
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
