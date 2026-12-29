@@ -855,6 +855,31 @@ reference-comparison table in `docs/roadmap.md`).
   observation / snapshot-diff across boots) — higher cost, and the
   probed static regions already show live counters, not payloads.
 
+- **fw35 (2026-12-29): HOST-side DMA survey (no wm0, no image, no
+  .xz touch) — MCU_DMA0 EXISTS on MT6639 with the family layout; all
+  rings sit in reset at vendor-unload.** rawbar allowlists both faces
+  (host 0x002000-0x007fff = MCU 0x54000000; 0x0d4000-0x0d7fff = host
+  WFDMA0), so the whole survey ran through the rd node in ~90 s with
+  the vendor unloaded. Results: **MCU_DMA0 INFO (0x54000284) =
+  0xBC001008 — 8 TX rings / 16 RX rings / PDA present**; INT_STA = 0
+  (clean, no stranded-descriptor wedge); HIF_RST = 0x30 (both resets
+  released); GLO_CFG = 0x1010b870 (TX/RX_WB_DDONE, OMIT_TX_INFO,
+  DMA_SIZE=3 — **TX/RX_DMA_EN clear: the engine is stopped at
+  unload**). Every TX/RX ring reads BASE=0 / CNT=0x200 / CIDX=DIDX=0
+  — **rings are in reset/default state**: their configuration belongs
+  to the (encrypted) vendor firmware, which under wm0 never runs, so
+  an export test must (re)configure the ring itself. Host WFDMA0
+  agrees: GLO_CFG = the SAME 0x1010b870 (**one engine, two access
+  windows**), rings likewise reset, PREFETCH (0x0d7030) = 0x7d00 and
+  PF_CFG (0x0d70f0) = 0xaa66bb77 persisting from the driver's
+  prefetch setup. Range checks unarmed (0..0xffffffff = open, matching
+  mcu_dma.h's "live: open"). **Phase-2 implication**: wm0-driven
+  export needs (1) wm0-side access to the 0x54 space (unprobed — the
+  survey was host-side), (2) TX0 ring configuration + a descriptor
+  publish, and (3) the host RX0 ring live (the driver sets it up at
+  probe — during a fire it is). fw36 = the wm0-side access probe.
+  (Register map + publish recipe + hazards: docs/hardware.md.)
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

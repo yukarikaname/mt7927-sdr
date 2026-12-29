@@ -611,6 +611,23 @@
   span 0x00130361–0x3ffe3b9d) — decoding the native layout + the WFDMA
   export path are the remaining FW-3 steps.
 
+- **DMA rings sit in RESET at vendor-unload; MCU-side TX0 control is
+  wm0-only (fw35 survey, 2026-12-29).** MCU_DMA0 exists on MT6639 at
+  0x54000000 (host 0x002000 window): INFO = 0xBC001008 (8 TX / 16 RX
+  rings, PDA present), INT_STA clean, HIF_RST released — but every
+  ring reads BASE=0/CNT=0x200/CIDX=DIDX=0: the ring configuration
+  belongs to the encrypted vendor firmware, so under wm0 nothing
+  configures it and an export test must (re)configure the ring itself.
+  Host WFDMA0 GLO_CFG mirrors the MCU side exactly (0x1010b870 — one
+  engine, two windows). rawbar's write allowlist covers the HOST side
+  (qid0/qid15 ring regs incl. the cpu_idx doorbell, INT, EXT_CTRL,
+  PREFETCH, RST_DTX/DRX_PTR) but NOT the MCU-side 0x54 window — and
+  the exp192 lesson still holds: per-ring dma_idx is DEVICE-owned (host
+  writes never stick; re-arm via RST_DTX_PTR). Consequence: the
+  WM->host export path hinges on wm0-side access to 0x54 (fw36 probe);
+  if the WM core cannot reach it, TX0 publishing is impossible from
+  both sides.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum
