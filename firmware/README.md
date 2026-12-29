@@ -880,6 +880,37 @@ reference-comparison table in `docs/roadmap.md`).
   probe — during a fire it is). fw36 = the wm0-side access probe.
   (Register map + publish recipe + hazards: docs/hardware.md.)
 
+- **fw36 (2026-12-29): wm0 REACHES DMA0 — the export path is OPEN;
+  the illegal-instruction test vehicle proved boot-dependent.** v39
+  (14f4e875) added a 9-read DMA0 probe after MSIE unmask (LAST — a
+  hang costs only this block). Results: **st[98] INFO = 0xBC001008 —
+  EXACTLY the fw35 host-side value (8 TX / 16 RX rings, PDA present):
+  the WM core reads 0x54000000 directly**; INT_STA = 0 (clean);
+  **GLO_CFG = 0x10703875 — TX_DMA_EN (bit0) and RX_DMA_EN (bit2) SET:
+  the driver enabled the engine during the fire** (fw35's unload-time
+  read was 0x1010b870 with the EN bits clear) — so during a fire the
+  host WFDMA0 rings are configured and the engine runs; TX0 ring regs
+  = 0/0x200/0/0 (still in reset — only the encrypted vendor firmware
+  configured them); HIF_RST = 0x30 (released); MEM_DMA INFO (0x58000284)
+  = 0 — engine 1 either absent or zero-reading (no hang). Progress
+  st[96]=99 + magic st[107] = all 9 reads completed.
+  **Implication**: fw37 = TX0 ring configuration + descriptor publish
+  + DIDX/host-RX0-cursor observation — every piece is now reachable
+  (wm0 writes ULM2 descriptors + the 0x54 ring regs; the driver keeps
+  the host RX0 ring live during the fire; rawbar reads the host
+  cursors).
+  **Handler-test regression (a finding, not a failure)**: the
+  deliberate reserved-funct3 illegal instruction did NOT trap this
+  boot — st[17]=0, st[66]=0, st[8]/[9]=0, mailbox clean, and the
+  st[16] marker was written by the NORMAL return; the ELF carries the
+  call (auipc+jalr) and the word (0x00057583 @ 0x91c620), verified by
+  disassembly. fw31/fw34 trapped with the same encoding => **lenient
+  decoding of reserved encodings is boot/state-dependent on this
+  core**. The handler mechanism stands proven (fw31/fw34: full
+  record+fixup+resume); the test vehicle is unreliable across boots —
+  fw37's candidate = 0xFFFFFFFF (all-ones), or accept the
+  intermittency. itx restored+connected, vendor hashes intact.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

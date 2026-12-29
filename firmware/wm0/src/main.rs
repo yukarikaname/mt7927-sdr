@@ -201,6 +201,16 @@
 //! = 0x0080eb6e (code-space pointer — the w1700k exec-primitive slot
 //! structure exists); WF_SW_DEF + mailbox regions nonzero high-entropy
 //! (vendor residuals or random — the diff decides); CCIF peers zero.
+//! v39 (fw36): DMA0 probe, wm0 side — fw35 proved MCU_DMA0 exists at
+//! 0x54000000 (host-side survey: INFO 0xBC001008, rings in reset) but
+//! the host write allowlist does not cover the 0x54 window, so the
+//! WM->host export path hinges on WM-core access. After MSIE unmask
+//! (LAST — a hang costs only this block): 9 reads (INFO/INT_STA/
+//! GLO_CFG/TX0 BASE-CNT-CIDX-DIDX/HIF_RST/MEM_DMA INFO) -> st[98..106],
+//! progress st[96] = 50 (FW-1 done) / 55 (MSIE on) / 61+k / 99, magics
+//! st[97] (FW-1) + st[107] (DMA0). Expected: st[98]=0xBC001008,
+//! st[100]=0x1010b870, st[101..104]=0/0x200/0/0, st[106]=MEM_DMA INFO.
+//! A hang at 61 => 0x54 is host-only => export closed from both sides.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -336,7 +346,7 @@ const MB: u32 = 0x0040_83c0;
 ///   st[3]  M4 0x10000004  after the priming sequence
 ///   st[4]  M5 0x10000005  after capture k=0
 ///   st[5]  M6 0x10000006  all stamps in, heartbeat loop running
-///   st[6]  generation 0x20000026 (v17/fw34)
+///   st[6]  generation 0x20000027 (v18/fw36)
 ///   st[7]  HB counter (changing between host reads = alive)
 ///   st[8]  trap cause | 0x20000000 (local copy; mailbox is primary)
 ///   st[9]  trap epc    | 0x30000000 (local copy)
@@ -372,9 +382,13 @@ const MB: u32 = 0x0040_83c0;
 ///          `fw1_safe`)
 ///   st[89..95] fw33 0x89-space FW-1 probes (7: CIRQ SEL/MASK_CLR/
 ///          MASK_SET/SOFT/NUM, DBGIF_SW_IRQ, ASSERT_A — `fw1_89`)
-///   st[96] fw33 probe progress (11+i safe, 31+j 0x89, 99 done; a bus
+///   st[96] probe progress (11+i FW-1 safe, 31+j FW-1 0x89, 50 FW-1
+///          done, 55 MSIE on, 61+k DMA0 read k, 99 all done; a bus
 ///          hang freezes it at the fatal index)
-///   st[97] fw33 probe-buffer magic 0xDE7927AA (one-shot)
+///   st[97] FW-1 probe-buffer magic 0xDE7927AA (one-shot)
+///   st[98..106] fw36 (v39) DMA0 probe values (INFO/INT_STA/GLO_CFG/
+///          TX0 BASE/CNT/CIDX/DIDX/HIF_RST/MEM_DMA INFO)
+///   st[107] fw36 DMA0-probe magic 0xDE7927AA (one-shot)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -860,14 +874,14 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0026); // generation v15 (fw32)
+    stw(6, 0x2000_0027); // generation v15 (fw32)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
                // retired v29 SX readbacks [15..19], the sweep values [20..57],
                // progress [58], the trap context [59..66], the buffer magic [67]
-               // and (fw32/v36) the FW-1 probe slots [68..97].
-    for slot in 15..=97 {
+               // and (fw36/v39) the FW-1 probe slots [68..97] + DMA0 slots [98..107].
+    for slot in 15..=107 {
         stw(slot, 0);
     }
     stw(0, 0x1000_0001); // M1: entered _start
@@ -1096,8 +1110,8 @@ pub unsafe extern "C" fn _start() -> ! {
     // boot/state-dependent (2 of 3 hangs). Dropping them keeps the
     // handler test + MSIE + heartbeat running; the rate lead is
     // revisited separately. (TIMER_REG kept for reference.)
-    stw(96, 99);
-    stw(97, 0xDE79_27AA); // probe-buffer magic
+    stw(96, 50); // FW-1 probes complete
+    stw(97, 0xDE79_27AA); // FW-1 probe-buffer magic
 
     // fw29 (v33): deterministic handler tests — replacing v31's
     // self-MSIP as the PRIMARY proof vehicle. fw28 showed the
@@ -1128,6 +1142,39 @@ pub unsafe extern "C" fn _start() -> ! {
     // the resume is register-preserving now. One capture per path.
     core::arch::asm!("li t0, 8", "csrw mie, t0", out("t0") _, options(nostack));
 
+    // --- fw36 (v39): DMA0 probe, wm0 side. fw35 (host-side survey)
+    // proved MCU_DMA0 exists at 0x54000000 (INFO 0xBC001008: 8 TX /
+    // 16 RX rings, PDA present) but the rings sit in reset and the
+    // host write allowlist does NOT cover the 0x54 window — the
+    // WM->host export path hinges on whether the WM CORE can reach
+    // 0x54 at all. This block probes 9 DMA0/MEM_DMA reads from wm0
+    // (values -> st[98..106], progress st[96] = 61+k, magic st[107]).
+    // Placed LAST (after the handler test + MSIE) so a bus hang costs
+    // only this block; every earlier record survives. Expected if
+    // reachable: st[98] = 0xBC001008 (INFO), st[100] = 0x1010b870
+    // (GLO_CFG), st[101..104] = TX0 BASE/CNT/CIDX/DIDX (0/0x200/0/0
+    // per fw35), st[106] = MEM_DMA INFO (0x58000284 — engine-1
+    // existence). A hang at 61 => the 0x54 space is host-only; the
+    // export path is then closed from both sides (document it).
+    stw(96, 55); // MSIE enabled, DMA0 probe starting
+    let dma0_probe: [u32; 9] = [
+        0x5400_0284, // INFO: [7:0] TX rings, [15:8] RX rings, [31] PDA
+        0x5400_0110, // INT_STA (0 = clean)
+        0x5400_0208, // GLO_CFG
+        0x5400_0300, // TX0_BASE
+        0x5400_0304, // TX0_CNT
+        0x5400_0308, // TX0_CIDX
+        0x5400_030c, // TX0_DIDX
+        0x5400_0100, // CONN_HIF_RST
+        0x5800_0284, // MEM_DMA (engine 1) INFO
+    ];
+    for (k, &a) in dma0_probe.iter().enumerate() {
+        stw(96, 61 + k as u32);
+        stw(98 + k, (a as *const u32).read_volatile());
+    }
+    stw(96, 99);
+    stw(107, 0xDE79_27AA); // DMA0-probe magic
+
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
     // HB/magic) and re-reads CR9/CR0. After the disarm the engine is
@@ -1144,7 +1191,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0026);
+        stw(6, 0x2000_0027);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

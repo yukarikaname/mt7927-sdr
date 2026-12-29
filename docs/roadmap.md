@@ -66,9 +66,17 @@ whole WiFi MAC/PHY.
    pool**: nonzero 256/512, uniq 257, clean stride-4 structure (2 data +
    2 zero padding per 4-word group), engine bounded/deterministic (CR9=
    0x3fc, spin 78 = window mode). Pool mode also lifts the window grant
-   gating for free. Remaining FW-3: decode the pool's native beat format
-   (values span 0x00130361–0x3ffe3b9d, not the window's noise-floor
-   packing) and the WFDMA event-export path (mt7922-sdr architecture).
+   gating for free. **Format decode DONE (2026-12-29 local analysis):
+   every group is [d,d,0,0] (iq_format.h beat layout), all 16-bit fields
+   are 14-bit values (<0x4000), lag-1 ac 0.47-0.54 = REAL correlated
+   data (pool-routing validation stands); bias mid-scale (~8192) vs the
+   window's top-edge pedestal.** **WFDMA export: MCU_DMA0 EXISTS on
+   MT6639 and wm0 REACHES it (fw35 host survey: INFO 0xBC001008 = 8 TX
+   / 16 RX rings + PDA; fw36 wm0-side probe: identical INFO, rings in
+   reset — vendor-only config — and GLO_CFG shows the driver's TX/RX
+   DMA EN live during fires, so host RX0 is ready).** Remaining FW-3:
+   the fw37 TX0 publish attempt (ring config + descriptor + DIDX /
+   host-RX0-cursor observation).
    Ring-mode host reads still alias while CR0.EN=1 (documented hazard) —
    the bounded trigger→disarm→read cycle avoids it.
 3. **Capture timing / strong signals — RULED OUT as the blocker.**

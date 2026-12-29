@@ -611,6 +611,19 @@
   span 0x00130361–0x3ffe3b9d) — decoding the native layout + the WFDMA
   export path are the remaining FW-3 steps.
 
+- **Reserved-encoding illegal instructions are BOOT-DEPENDENT on this
+  core (fw31/fw34 vs fw36, 2026-12-29).** The deliberate test word
+  0x00057583 (lw with reserved funct3=7 — illegal per spec on
+  RV32IMAC) trapped with cause 2 in fw31 and fw34, but did NOT trap
+  in fw36 (the call and the word verified present by disassembly;
+  st[17]/st[66]/st[8]/[9]/mailbox all clean; the st[16] marker was
+  written by the normal return) — the core decoded it leniently in
+  that boot. Consequence: reserved-encoding traps are an UNRELIABLE
+  test vehicle across boots; the handler mechanism itself stands
+  proven from the trapping boots. fw37's candidate = 0xFFFFFFFF
+  (all-ones), or accept intermittency. (Distinct from the fw30 nomem
+  DCE hazard: there the call was deleted; here the call ran and the
+  core chose not to fault.)
 - **DMA rings sit in RESET at vendor-unload; MCU-side TX0 control is
   wm0-only (fw35 survey, 2026-12-29).** MCU_DMA0 exists on MT6639 at
   0x54000000 (host 0x002000 window): INFO = 0xBC001008 (8 TX / 16 RX
