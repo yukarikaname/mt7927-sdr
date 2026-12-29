@@ -114,6 +114,13 @@
 //! MSIP traps into the NEW handler: interrupts record the full context
 //! (mcause/mepc/mscratch/a0-a3 -> st[59..65], count st[66]) and MRET-
 //! resume (the FW-1 "park vs resume" answer); exceptions still park.
+//! v31 (fw27): SELF-MSIP — fw26's boot had no MSIP (the assertion is
+//! intermittent/MCU-driven), so the record+resume path stayed dormant.
+//! v31 self-asserts mip.msip (csrrs, bit 3) before unmasking MSIE: if
+//! the WM core's MSIP is software-writable, the trap is deterministic —
+//! st[66]=1 + st[59]=0x80000003 + HB still advancing = the FW-1
+//! park-vs-resume answer on silicon; st[66]=0 = MSIP is MCU-only
+//! (software writes ignored), and command-location RE stays the path.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -249,7 +256,7 @@ const MB: u32 = 0x0040_83c0;
 ///   st[3]  M4 0x10000004  after the priming sequence
 ///   st[4]  M5 0x10000005  after capture k=0
 ///   st[5]  M6 0x10000006  all stamps in, heartbeat loop running
-///   st[6]  generation 0x2000001E (v14/fw26)
+///   st[6]  generation 0x2000001F (v15/fw27)
 ///   st[7]  HB counter (changing between host reads = alive)
 ///   st[8]  trap cause | 0x20000000 (local copy; mailbox is primary)
 ///   st[9]  trap epc    | 0x30000000 (local copy)
@@ -597,7 +604,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_001E); // generation v14 (fw26)
+    stw(6, 0x2000_001F); // generation v14 (fw26)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -770,12 +777,16 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(58, sweep.len() as u32);
     stw(67, 0xDE79_27AA); // sweep-buffer magic
 
-    // fw26 (v30): unmask the machine software interrupt — fw23's
-    // boot-pending MSIP fires at the next instruction boundary. The
-    // handler records the full context (mcause/mepc/mscratch/a0-a3 ->
-    // st[59..65], count st[66]) and MRET-resumes: the FW-1 "park vs
-    // resume" question answered on silicon. One capture by design (the
-    // handler clears per-source mie; nothing re-arms it this boot).
+    // fw27 (v31): SELF-MSIP — assert mip.msip (bit 3) ourselves, then
+    // unmask MSIE. fw26's boot had no MSIP (the MCU's assertion is
+    // intermittent), leaving the handler's record+resume path dormant.
+    // If the core's MSIP is software-writable the trap is deterministic:
+    // st[66]=1 + st[59]=0x80000003 + HB advancing across reads = the
+    // FW-1 "park vs resume" answer (resume works). If st[66]=0, MSIP is
+    // MCU-only (software writes ignored) and the command-location RE
+    // stays the FW-1 path. One capture by design: the handler clears
+    // per-source mie; nothing re-arms it this boot.
+    core::arch::asm!("li t0, 8", "csrrs x0, mip, t0", out("t0") _, options(nostack));
     core::arch::asm!("li t0, 8", "csrw mie, t0", out("t0") _, options(nostack));
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -794,7 +805,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_001E);
+        stw(6, 0x2000_001F);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

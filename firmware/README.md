@@ -693,6 +693,41 @@ reference-comparison table in `docs/roadmap.md`).
   (Script note: fw26.sh's read-1 echo had a line-offset bug — it
   displayed sweep values st[38..47] instead of st[58..67]; fixed
   locally, data re-extracted from lb_fw26_1.txt.)
+- **fw27 (2026-12-29): SELF-MSIP FIRES — the FW-1 interrupt mechanism
+  works end-to-end, but MRET resume is UNSAFE without register
+  preservation.** v31 (cdda02eb) re-ran the fw26 sweep (values
+  identical across boots — CSD 0xf4000000, RFINTF 0x00080808/0xf0/
+  0x44464446/0x00020000, SX cold, 0xfc20=1) and then SELF-asserted
+  mip.msip (csrrs bit 3) before unmasking MSIE. Result:
+  1. **The self-MSIP fired**: st[66]=1, st[59]=0x80000003 (mcause =
+     machine software interrupt), st[60]=mepc=0x0091c460 (the resume
+     point, the instruction after the MSIE enable), st[61]=mscratch=0,
+     st[62..65] = a0..a3 at trap time. **mip.msip IS software-writable
+     on this core** — the interrupt path no longer depends on the MCU's
+     intermittent assertion.
+  2. **MRET resumed execution**: heartbeat pass 1 completed fully —
+     st[0..14] all correct (M1-M6, gen 0x2000001F, HB=1, CR9=0x3fc,
+     CR0=0x400, MACCLK=0x100, spin=157). The record+resume mechanism
+     works at the PC level.
+  3. **But the resumed code died**: mailbox[4]/[5] = 0x20000005 /
+     0x3091c41a — a SECOND trap, cause 5 (load access fault) at
+     epc 0x0091c41a, and wm0 parked (HB frozen at 1 across reads).
+     Decoding 0x91c41a: `lw x13, 0x4e0(x11)` preceded by
+     `lui x11, 0x0091c` — the HB load in the heartbeat loop
+     (0x0091c000+0x4e0 = __bss_start = &HB). Pass 1 read HB fine;
+     pass 2 faulted on the SAME load — the same heartbeat ran 100+
+     passes fault-free in fw26/v30. The only difference: the resume
+     happened with **clobbered caller-saved registers**. RISC-V trap
+     entry saves nothing, and the v30/v31 handler's asm (csrr ×3,
+     mv ×4, eight ST stores, the count RMW) freely uses a0-a7/t0-t6 —
+     so MRET restored PC but not the register state the loop expected.
+  4. **The FW-1 answer**: the interrupt MECHANISM (self-assert → trap →
+     context record → resume) is proven; a production service needs a
+     register-preserving handler (save ra/t0-t6/a0-a7 to a static
+     scratch area at entry — no stack is set up at trap time — restore
+     before mret). That is the v32 increment. Command LOCATION remains
+     the open FW-1 question (the registers at trap time are wm0's own,
+     not an MCU-passed payload).
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`

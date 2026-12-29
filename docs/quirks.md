@@ -321,6 +321,22 @@
   The fire also re-confirmed grant gating: M4-M6 (written while the
   grant was held) dropped; MACCLK + handler trap copies (after release)
   landed.
+  **fw27 (2026-12-29) answered the service question with a hazard of
+  its own.** (1) mip.msip IS software-writable: v31 self-asserted it
+  (csrrs bit 3) and the trap fired deterministically — the mechanism
+  no longer depends on the MCU's intermittent assertion. (2) The
+  handler recorded full context (mcause/mepc/mscratch/a0-a3) and
+  MRET-RESUMED: heartbeat pass 1 completed (HB 0→1, all stamps
+  correct). (3) **But resume without register preservation kills the
+  resumed code**: RISC-V trap entry saves nothing, and the handler's
+  asm freely uses a0-a7/t0-t6 — pass 2 died on a load access fault
+  (cause 5, epc = the heartbeat's HB load `lw x13, 0x4e0(x11)`) and
+  wm0 parked. The same heartbeat ran 100+ passes fault-free when not
+  resumed. **A production FW-1 service needs a register-preserving
+  handler (save ra/t0-t6/a0-a7 to static scratch at entry — no stack
+  exists at trap time — restore before mret).** And the trap-time
+  registers are wm0's own, not an MCU-passed payload: the command
+  LOCATION remains the open RE step.
 - **ROM function clobber hazard.** The ROM FW_STATE setter (0x837d1c)
   uses a4/a5 internally; an asm call block that declares only a0/ra/t0
   lets the compiler keep live values there across the call — one

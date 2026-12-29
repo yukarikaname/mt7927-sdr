@@ -191,10 +191,14 @@ do NOT exist there (= 0) — the A-die tuning path is bridge-only and the
 bridge is dead; the SX blocks are cold (chain-0 zero except 0xfc20=1;
 chain-1 zero incl. the stock CHSET trigger). No synth/lock register in
 the swept space — on-chip synth control stays in the encrypted WM
-domain. Remaining leads: FW-1 association-driven channels (MSIP handler
-now records context + MRET-resumes; fw26's boot had no MSIP — next:
-self-MSIP via mip.msip to exercise the path), deeper RFINTF exploration
-w1700k-guided, and the WFDMA export path), **gain** (fw13–fw20: +0xc4 force in
+domain. Remaining leads: FW-1 association-driven channels — fw27 proved
+the mechanism (self-MSIP via mip.msip fires; handler records
+mcause/mepc/mscratch/a0-a3; MRET resumes — heartbeat pass 1 completed)
+but the resume is unsafe without register preservation (pass 2 died on
+a load fault through clobbered registers; v32 = save/restore
+ra/t0-t6/a0-a7 to static scratch); command LOCATION still open. Deeper
+RFINTF exploration w1700k-guided, and the WFDMA export path),
+**gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std
 24.9→2.1, ≈10×, mean unchanged, ×3 boots); the "first mid-stream write
 blanks" invariant was REFAMED by fw20 as ODD-REGION blanking (k=1/k=3
