@@ -333,10 +333,18 @@
   (cause 5, epc = the heartbeat's HB load `lw x13, 0x4e0(x11)`) and
   wm0 parked. The same heartbeat ran 100+ passes fault-free when not
   resumed. **A production FW-1 service needs a register-preserving
-  handler (save ra/t0-t6/a0-a7 to static scratch at entry — no stack
-  exists at trap time — restore before mret).** And the trap-time
-  registers are wm0's own, not an MCU-passed payload: the command
-  LOCATION remains the open RE step.
+  handler.** The disassembly pins the chain: trap_handler = 0x91c464
+  (nm), mepc = 0x91c460 (the back-edge region just before it), and the
+  heartbeat's HB access runs through x11 whose `lui x11, 0x0091c`
+  (&HB upper) is LICM-hoisted — x11 stays live across the loop. The
+  handler clobbered x11; MRET returned to the back-edge; pass 2's HB
+  load went through the clobbered x11 → cause 5 → park. **The v32
+  design**: `la sp, _stack_top` at _start (the linker provides it),
+  handler saves x1-x31 sp-relative (-4..-124; sp self-saved by
+  `sw x2, -8(sp)` — no base-register problem), restores sp-LAST before
+  mret; verify no compiler frame in the handler (a frame would collide
+  with the save area). And the trap-time registers are wm0's own, not
+  an MCU-passed payload: the command LOCATION remains the open RE step.
 - **ROM function clobber hazard.** The ROM FW_STATE setter (0x837d1c)
   uses a4/a5 internally; an asm call block that declares only a0/ra/t0
   lets the compiler keep live values there across the call — one

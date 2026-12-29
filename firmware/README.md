@@ -723,11 +723,22 @@ reference-comparison table in `docs/roadmap.md`).
      so MRET restored PC but not the register state the loop expected.
   4. **The FW-1 answer**: the interrupt MECHANISM (self-assert → trap →
      context record → resume) is proven; a production service needs a
-     register-preserving handler (save ra/t0-t6/a0-a7 to a static
-     scratch area at entry — no stack is set up at trap time — restore
-     before mret). That is the v32 increment. Command LOCATION remains
-     the open FW-1 question (the registers at trap time are wm0's own,
-     not an MCU-passed payload).
+     register-preserving handler. The disassembly pins the exact crash
+     chain: `nm` puts trap_handler at 0x91c464, so mepc 0x91c460 is the
+     4 bytes just before it (the loop back-edge region); the heartbeat's
+     HB access is `lw/addi/sw` through x11, whose `lui x11, 0x0091c`
+     (&HB upper, LICM-hoisted — x11 stays live across the loop) runs
+     once before it. The handler clobbered x11; MRET returned to the
+     back-edge; pass 2's HB load went through the clobbered x11 →
+     cause 5 at 0x91c41a → park. **The v32 design**: set sp at _start
+     (`la sp, _stack_top` — the linker already provides it at
+     0x91d4f0), then the handler saves x1-x31 sp-relative (-4..-124,
+     sp self-saved by `sw x2, -8(sp)` — no base-register problem, no
+     static scratch), records, and restores sp-LAST before mret;
+     verify via disassembly that the handler allocates no compiler
+     frame (a frame would collide with the save area). Command
+     LOCATION remains the open FW-1 question (the registers at trap
+     time are wm0's own, not an MCU-passed payload).
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
