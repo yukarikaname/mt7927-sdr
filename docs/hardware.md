@@ -260,3 +260,9 @@ image) — results in firmware/README.md.
 - `ip link up` during fires: the netdev never reaches "ready" (0x2002d
   probe loop) — open fails; any driver-refill-dependent plan is
   blocked under wm0.
+- Host-side dynamic localization of the WM→patch event interface
+  (fw51, vendor running): 266 events under a 15 s traffic burst leave
+  ZERO changed words in WF_MCU_SYSRAM (128 KiB pre/post diff), zero
+  pool changes, and zero MCU_DMA0 register movement. The event
+  staging + WM→patch handoff are host-invisible (ULM2/patch-private;
+  the HIF dance is dead). Observation requires the WM core side.

@@ -991,6 +991,25 @@ reference-comparison table in `docs/roadmap.md`).
       real path). itx restored+connected after every fire; vendor
       hashes intact.
 
+- **fw51 (2026-12-30): vendor event observation (read-only, vendor
+  RUNNING) — 266 events in 15 s leave ZERO trace in host-visible
+  memory: the WM→patch interface is host-invisible.** No teardown, no
+  wm0, NM stays up. Traffic = rescan + 40-ping flood. Results:
+  RX6 DIDX 83→338 (**+266 live events** — the event path is
+  high-volume and healthy); host rings moved as expected (TX0 data
+  +41, TX15 MCU-cmd +2, RX4 data +45); **MCU DMA0 registers: ZERO
+  movement** (every ring static incl. TX6 CIDX=0 — the fw37–50
+  bypass verdict re-confirmed under load); **WF_MCU_SYSRAM 128 KiB
+  (host 0x080000–0x09ffff) + pool sample: ZERO changed words**. The
+  HIF L2 dance is dead on MT6639 (probe_l2/l2b), so ULM2 (0x022xxxxx)
+  is host-unreachable — the event staging and the WM→patch handoff
+  live in patch-private memory. RX6 descriptor format this boot:
+  w0 = buffer DMA addr, w1 = 0 (the earlier 0x06c00000 w1 was another
+  boot's driver-refill state); event buffers captured (protocol.md §3
+  rxd format; headers 0x380101xx). **Next**: fw52 = wm0-side ULM2
+  residue dump (the WM core reads ULM2 fine — fw42) with readback-
+  verified stores into the free capture-window region.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
