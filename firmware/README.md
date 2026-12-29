@@ -788,6 +788,47 @@ reference-comparison table in `docs/roadmap.md`).
     LOCATION, not the mechanism.
     (Capture state: fw29=4th, fw30=5th, fw31=6th data point — all
     consistent with the boot-dependent-state quirk.)
+- **fw32–fw34 (2026-12-29): the FW-1 command-location probe — CIRQ +
+  the IRQ5 exec-primitive slot CONFIRMED; the command mechanism is IRQ
+  dispatch, not a mailbox payload.** Three fires (v36→v38):
+  - **fw32 (v36)**: first probe — 25 mcu_irq.h-derived candidates
+    (CIRQ 0x89010040/80/90/c0/d8, DBGIF_SW_IRQ 0x8905009c, WF_SW_DEF
+    0x00401400+, mt7922-sdr mailbox 0x00407c00+, CCIF peers, ULM2
+    IRQ-desc/DMA) + TIMER 0x89020068 ×3. Result: **the core bus-HUNG
+    on the first 0x89 access** (TIMER: st[96]=1, no trap record =>
+    stall, not exception) — while fw29's single 0x89 read had worked.
+    The 0x89 domain's accessibility is boot/state-dependent. The
+    living block showed partial residue (st[3..5]/st[7]/st[10]/st[11]/
+    st[14] = pre-fire garbage — self-heal never ran; sweep/probe slots
+    correct).
+  - **fw33 (v37)**: risk-ordered — 18 SAFE-space probes first, then
+    the 7 0x89, TIMER last. **All 25 probes landed**; the TIMER read
+    hung again (st[96]=41 — 2 of 3 boots). Harvest: **CIRQ EXISTS on
+    MT6639** — SEL (0x89010040) = `0x37363534` = consecutive index
+    bytes (the MT7996 signature pattern); **IRQ_NUM (0x890100d8) =
+    0x100**; **the IRQ5 exec-primitive slot (0x02208780) =
+    `0x0080eb6e` — a code-space (ROM-area) pointer**, exactly the
+    w1700k structure (stock handler slot, host-writable, the ROM
+    dispatcher calls it); WF_SW_DEF + mailbox regions nonzero
+    high-entropy; CCIF peers zero; DMA descs `0x8855a5f2`.
+  - **fw34 (v38)**: TIMER removed (hang-prone). Everything ran:
+    probes complete (st[96]=99), handler test re-verified (st[16]/
+    st[17]), **MSIP caught again (st[66]=2**, st[59]=0x80000003,
+    TRUE a0-a3 from the save area — a2/a3 = ST-relative addresses,
+    coherent), HB advancing. **The cross-boot diff (fw33→fw34)
+    settles the value question: 14/25 STABLE** — the IRQ5 slot, CIRQ
+    SEL, IRQ_NUM, CCIF and the WO registers are identical across
+    boots (real structures); **WF_SW_DEF / mailbox / DMA-desc values
+    DIFFER at the bit level** (single-bit flips: 0x8a6d8ee**d**→
+    0x8a6d8ee**a**, 0x2b902e38→0**b**902e38, ...) = live
+    counters/status being updated per boot — real firmware activity,
+    **not random SYSRAM and not a static command payload**.
+  - **The FW-1 command-LOCATION conclusion**: no persistent command
+    payload sits in the probed regions; the mechanism is **IRQ
+    dispatch** (CIRQ + the IRQ5 slot pointing at the ROM handler
+    0x80eb6e). 0x80eb6e is inside the ROM dump (0x800000-based) — the
+    next bounded step is disassembling that handler (dump offset
+    0xeb6e) to see where a dispatched IRQ reads its command from.
 
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`

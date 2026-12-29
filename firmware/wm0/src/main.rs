@@ -167,6 +167,40 @@
 //! asm; disassembly: zero `jal ra` in _start, the marker was written by
 //! the normal return). Fix: drop `nomem` (the asm may touch memory =>
 //! the call is kept; verified in the disassembly before firing).
+//! v36 (fw32): FW-1 command-location probe + TIMER rate lead. After
+//! the 0x83 sweep, a READ-ONLY probe of the mcu_irq.h-documented
+//! MT7996 interrupt/mailbox map (CIRQ 0x89010040/80/90/c0/d8,
+//! DBGIF_SW_IRQ 0x8905009c, WF_SW_DEF 0x00401400+, mt7922-sdr mailbox
+//! 0x00407c00+, CCIF 0x7c019000/0x820a1000, ULM2 IRQ-desc 0x022086dc/
+//! 0x0220877c/0x02208780, DMA descs 0x0223fd40) -> st[71..95], and
+//! TIMER 0x89020068 x3 with 2^20 spins between -> st[68..70]
+//! (monotonic => counter => absolute-rate timebase). Progress st[96]
+//! (1..3 TIMER, 11+i probe, 99 done), magic st[97]. fw26 proved the
+//! MT7996 map applies to MT6639's 0x83 space; fw25/fw29 proved MCU-side
+//! reads + the 0x89 space are readable. If the MCU wrote a command
+//! before asserting MSIP, residuals show here.
+//! v37 (fw33): RISK-ORDERED probe — fw32 hung the core on the FIRST
+//! 0x89 access (TIMER read: st[96]=1, no trap record => bus stall;
+//! fw29's single 0x89 read had worked => the 0x89 domain's
+//! accessibility is BOOT-DEPENDENT, clock-gating suspect). v37 probes
+//! the 18 SAFE-space addresses first (0x004 SYSRAM / 0x7c / 0x82 /
+//! 0x022 ULM2 — all proven readable), then the 7 0x89 probes (CIRQ/
+//! DBGIF/ASSERT), then the 3 TIMER reads LAST. Progress st[96]:
+//! 11+i safe, 31+j 0x89, 41..43 TIMER, 99 done; safe -> st[71..88],
+//! 0x89 -> st[89..95], TIMER -> st[68..70]. A hang now costs only the
+//! reads after the fatal index.
+//! v38 (fw34): TIMER reads REMOVED — 0x89020068 bus-hung the core in
+//! fw32 AND fw33 (st[96] frozen at 1/41, no trap record; fw29's single
+//! read worked => boot/state-dependent gating, 2 of 3 hangs). The 25
+//! probes now complete every boot (fw33: all 25 landed before the
+//! TIMER hang). fw34's goal: cross-boot DIFF of the probe values —
+//! stable => real vendor state (command-location candidates); random
+//! => uninitialized SYSRAM. fw33 harvest: CIRQ SEL (0x89010040) =
+//! 0x37363534 = consecutive index bytes (the MT7996 signature pattern
+//! — CIRQ EXISTS on MT6639); IRQ_NUM = 0x100; IRQ5 slot (0x02208780)
+//! = 0x0080eb6e (code-space pointer — the w1700k exec-primitive slot
+//! structure exists); WF_SW_DEF + mailbox regions nonzero high-entropy
+//! (vendor residuals or random — the diff decides); CCIF peers zero.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -302,7 +336,7 @@ const MB: u32 = 0x0040_83c0;
 ///   st[3]  M4 0x10000004  after the priming sequence
 ///   st[4]  M5 0x10000005  after capture k=0
 ///   st[5]  M6 0x10000006  all stamps in, heartbeat loop running
-///   st[6]  generation 0x20000023 (v19/fw31)
+///   st[6]  generation 0x20000026 (v17/fw34)
 ///   st[7]  HB counter (changing between host reads = alive)
 ///   st[8]  trap cause | 0x20000000 (local copy; mailbox is primary)
 ///   st[9]  trap epc    | 0x30000000 (local copy)
@@ -331,6 +365,16 @@ const MB: u32 = 0x0040_83c0;
 ///          self-clobbered when the CSR outputs landed on a0/a1)
 ///   st[66] trap count (v30/fw26+: interrupts AND armed exceptions)
 ///   st[67] sweep-buffer magic 0xDE7927AA (one-shot, after the sweep)
+///   st[68..70] RESERVED (fw33's TIMER reads — removed in fw34/v38:
+///          0x89020068 bus-hung 2 of 3 boots; cleared at fresh-run)
+///   st[71..88] fw33 SAFE-space FW-1 probes (18: WF_SW_DEF, mt7922-sdr
+///          mailbox, CCIF peers, ULM2 IRQ-desc/DMA — order in
+///          `fw1_safe`)
+///   st[89..95] fw33 0x89-space FW-1 probes (7: CIRQ SEL/MASK_CLR/
+///          MASK_SET/SOFT/NUM, DBGIF_SW_IRQ, ASSERT_A — `fw1_89`)
+///   st[96] fw33 probe progress (11+i safe, 31+j 0x89, 99 done; a bus
+///          hang freezes it at the fatal index)
+///   st[97] fw33 probe-buffer magic 0xDE7927AA (one-shot)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -448,6 +492,19 @@ const CSD_FORCE_D: u32 = 0x8000_0000 | (4 << 20); // +0x150
 // per-read progress lives in living-block st[58]; a bus hang freezes it
 // at the fatal index).
 const STEP_SWEEP: u32 = 0x30;
+
+// fw32 (v36): step stamp for the FW-1 command-location probe; progress
+// lives in st[96] (1..3 = TIMER reads, 11+i = probe i, 99 = done).
+const STEP_PROBE: u32 = 0x31;
+// fw32: the "TIMER" register — 0x89020068, fw29-proven READABLE from
+// the WM core once (the deliberate load did not trap; the pump-era
+// "TIMER traps" was host-side) — but it bus-HUNG the core in fw32 and
+// fw33 (2 of 3 boots; boot/state-dependent gating). Removed from the
+// sequence in fw34/v38; kept for reference. If it ever counts, the
+// spaced reads would give a tick-rate timebase for absolute capture-
+// rate calibration.
+#[allow(dead_code)] // fw34: TIMER reads removed (hang-prone); reference only
+const TIMER_REG: u32 = 0x8902_0068;
 
 static mut HB: u32 = 0;
 
@@ -803,13 +860,14 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0023); // generation v14 (fw26)
+    stw(6, 0x2000_0026); // generation v15 (fw32)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
                // retired v29 SX readbacks [15..19], the sweep values [20..57],
-               // progress [58], the trap context [59..66] and the buffer magic [67].
-    for slot in 15..=67 {
+               // progress [58], the trap context [59..66], the buffer magic [67]
+               // and (fw32/v36) the FW-1 probe slots [68..97].
+    for slot in 15..=97 {
         stw(slot, 0);
     }
     stw(0, 0x1000_0001); // M1: entered _start
@@ -976,6 +1034,71 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(58, sweep.len() as u32);
     stw(67, 0xDE79_27AA); // sweep-buffer magic
 
+    // --- fw33 (v37): FW-1 command-location probe, RISK-ORDERED.
+    // fw32 (v36) hung the core on the FIRST 0x89-space access (the
+    // TIMER read at 0x89020068: st[96]=1, no trap record => bus stall,
+    // not an exception) — while fw29's single 0x89 read had worked. The
+    // 0x89 (MCU/CIRQ/DBGIF) domain's accessibility is BOOT-DEPENDENT
+    // (clock-gating suspect). So: the 18 SAFE-space probes first (0x004
+    // SYSRAM / 0x7c / 0x82 / 0x022 ULM2 — all proven readable from wm0),
+    // then the 7 0x89 probes (CIRQ SEL/MASK_CLR/MASK_SET/SOFT/NUM,
+    // DBGIF_SW_IRQ, ASSERT_A — the mcu_irq.h MT7996 map; fw26 proved
+    // MT6639's 0x83 matches MT7996 register-for-register, so these are
+    // the prime candidates), then the 3 TIMER reads (also 0x89) LAST.
+    // Progress st[96]: 11+i = safe probe i, 31+j = 0x89 probe j,
+    // 41..43 = TIMER, 99 = done — a hang pinpoints the fatal read.
+    // Values: safe -> st[71..88], 0x89 -> st[89..95], TIMER ->
+    // st[68..70] (2^20 spins between the TIMER reads; monotonic =>
+    // counter => absolute-rate timebase lead). Magic st[97].
+    // If the MCU wrote a command before asserting MSIP (fw23: pending
+    // during priming/capture), residuals show here.
+    mb(0, STEP_PROBE);
+    let fw1_safe: [u32; 18] = [
+        0x0040_1400,
+        0x0040_1404,
+        0x0040_1408,
+        0x0040_143c, // WF_SW_DEF: trace/+/action/FWOPMODE
+        0x0040_7c00,
+        0x0040_7c04,
+        0x0040_7c08, // mt7922-sdr mailbox base/+4/+8
+        0x0040_7c1c,
+        0x0040_7c3c,
+        0x0040_7c54, // MB_STATE / MB_CMD / MB_DONE
+        0x7c01_9000,
+        0x7c01_9014, // CCIF peer1 base + ACK
+        0x820a_1000,
+        0x820a_1014, // CCIF peer3 base + ACK
+        0x0220_86dc,
+        0x0220_877c,
+        0x0220_8780, // ULM2 IRQ desc / IRQ5 desc / IRQ5 slot
+        0x0223_fd40, // DMA descriptor live config (mcu_dma.h)
+    ];
+    for (i, &a) in fw1_safe.iter().enumerate() {
+        stw(96, 11 + i as u32);
+        stw(71 + i, (a as *const u32).read_volatile());
+    }
+    let fw1_89: [u32; 7] = [
+        0x8901_0040,
+        0x8901_0080,
+        0x8901_0090,
+        0x8901_00c0,
+        0x8901_00d8,
+        0x8905_009c,
+        0x8901_8108, // CIRQ SEL/MASK_CLR/MASK_SET/SOFT/NUM, DBGIF_SW_IRQ, ASSERT_A
+    ];
+    for (j, &a) in fw1_89.iter().enumerate() {
+        stw(96, 31 + j as u32);
+        stw(89 + j, (a as *const u32).read_volatile());
+    }
+    // fw34 (v38): the TIMER reads (0x89020068 x3) are REMOVED — they
+    // bus-hung the core in fw32 AND fw33 (st[96] frozen at 1/41, no
+    // trap record) while fw29's single read worked: the TIMER page is
+    // boot/state-dependent (2 of 3 hangs). Dropping them keeps the
+    // handler test + MSIE + heartbeat running; the rate lead is
+    // revisited separately. (TIMER_REG kept for reference.)
+    stw(96, 99);
+    stw(97, 0xDE79_27AA); // probe-buffer magic
+
     // fw29 (v33): deterministic handler tests — replacing v31's
     // self-MSIP as the PRIMARY proof vehicle. fw28 showed the
     // self-assert produced no trap (st[66]=0, HB advancing, handler
@@ -1021,7 +1144,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0023);
+        stw(6, 0x2000_0026);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

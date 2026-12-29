@@ -364,6 +364,31 @@
   save->record->fixup->restore->mret->resume mechanism is proven for
   BOTH the exception and interrupt paths; FW-1's open question is the
   command LOCATION, not the mechanism.
+  **fw32–fw34 narrowed the LOCATION (2026-12-29).** The 25-address
+  probe (CIRQ/DBGIF/WF_SW_DEF/mailbox/CCIF/ULM2/DMA) + cross-boot diff:
+  14/25 values STABLE across boots — including **CIRQ SEL (0x89010040)
+  = 0x37363534 (consecutive index bytes, the MT7996 signature — CIRQ
+  exists on MT6639)**, **IRQ_NUM (0x890100d8) = 0x100**, and **the
+  IRQ5 exec-primitive slot (0x02208780) = 0x0080eb6e (a ROM-area code
+  pointer — the w1700k host-writable handler slot structure exists)**.
+  The WF_SW_DEF (0x004014xx) / mailbox (0x00407cxx) / DMA-desc values
+  DIFFER at the bit level between boots (single-bit flips = live
+  counters/status) — real firmware activity, not random SYSRAM and not
+  a static command payload. CCIF peer addresses read zero. **Conclusion:
+  the command mechanism is IRQ dispatch, not a mailbox payload; the
+  next RE step is the ROM handler at 0x80eb6e (dump offset 0xeb6e).**
+- **The 0x89020068 "TIMER" read bus-HUNG the core in 2 of 3 boots
+  (fw32/fw33, 2026-12-29).** fw29's single read worked (no trap, call
+  returned); fw32 hung on it as the first 0x89 access (st[96]=1, no
+  trap record => bus stall, not an exception); fw33 hung on it again
+  as the LAST probe (st[96]=41) — while the other seven 0x89 reads
+  (CIRQ/DBGIF/ASSERT) completed in the same boot. The TIMER page's
+  accessibility is boot/state-dependent (clock-gating suspect); the
+  reads were removed in fw34/v38. The absolute-rate timebase lead is
+  deferred. General rule: one-shot probe reads must be RISK-ORDERED
+  (proven-safe spaces first, suspect addresses last, progress-stamped)
+  — fw33's ordering is what preserved the 25 probe values despite the
+  hang.
 - **Rust inline-asm `nomem` + no outputs = pure = DCE'd (fw30,
   2026-12-29).** A deliberate-trap test written as
   `asm!(".long 0x00057583", options(nostack, nomem, preserves_flags))`

@@ -200,9 +200,16 @@ trap (cause 2, st[17]=2/st[18]=0x91c49e) AND the MCU's intermittently
 pending MSIP (st[59]=0x80000003, true a0-a3 from the save area), with
 the heartbeat loop running freely afterward (HB advanced across reads).
 mip.msip is software-READ-ONLY (fw29 probe) — MSIP is MCU-only and
-intermittent (fw23/fw27/fw31 boots). **FW-1's open question is the
-command LOCATION, not the mechanism.** Deeper RFINTF exploration
-w1700k-guided, and the WFDMA export path), **gain** (fw13–fw20: +0xc4 force in
+intermittent (fw23/fw27/fw31/fw34 boots). **fw32–fw34 narrowed the
+command LOCATION: the 25-address probe + cross-boot diff (14/25 stable)
+confirm CIRQ on MT6639 (SEL=0x37363534 index-byte signature,
+IRQ_NUM=0x100) and the IRQ5 exec-primitive slot (0x02208780 =
+0x0080eb6e, a ROM-area handler pointer); WF_SW_DEF/mailbox/DMA values
+flip at the bit level between boots (live counters, not a static
+command payload). The mechanism is IRQ dispatch, not a mailbox payload
+— next RE step: the ROM handler at 0x80eb6e (dump offset 0xeb6e).**
+Deeper RFINTF exploration w1700k-guided, and the WFDMA export path),
+**gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std
 24.9→2.1, ≈10×, mean unchanged, ×3 boots); the "first mid-stream write
 blanks" invariant was REFAMED by fw20 as ODD-REGION blanking (k=1/k=3
