@@ -1354,6 +1354,17 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw91/fw92 (2026-12-30, FIRED): the patch area = the MT6639 PHY
+  CALIBRATION subsystem (wm0 v86/v87).** All three pages dumped
+  readback-verified (0xe004xxxx/0xe005xxxx WM-readable):
+  `0xe0043000` = hal_cal_flow/hal_cal_manu strings (eFuse, CAL_VER,
+  backup cal data, DPD/EPA gain, trace loss, TX downlink protection,
+  cal function names); `0xe0043c18` = {4 ULM2 pointers + status
+  pointer}; `0xe0055000` = cal status (0x00115577 sync-like,
+  0x08xx22xx record table, flag 0xe0054b6e=1). fw91's st clobber was
+  a block-replacement leftover tail (fw92 refire fully clean, §8.23).
+  The RF control plane for IQ SDR is located.
+
 - **fw90 (2026-12-30, FIRED): RX static + TX FIFO holds the frame +
   the registered MCU functions identified (wm0 v85).** The portal
   write counted (+12 bytes, +4-word quirk reproduced); `0x7c08f054`

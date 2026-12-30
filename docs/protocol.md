@@ -1278,3 +1278,58 @@ gp set. Next RE targets: the `0xe0043c18` table contents, the
 `0xe0055xxx` status block layout, and the `0x830ad400` register's
 role (one new page-dump fire covers 0xe0043000/0xe0055000; 0x83xxxxxx
 needs the HIF path or an MCU-side reader).
+
+
+### 8.23 fw91/fw92 RESULT: the patch area is the MT6639 PHY CALIBRATION subsystem
+
+**fw91 (wm0 v86)** dumped all three pages readback-verified (0
+mismatches — `0xe004xxxx`/`0xe005xxxx` ARE WM-core readable) but its
+st[96]/st[100]/st[121] showed fw90's values: a **fw90 block leftover
+tail** (the v85→v86 cut matched an earlier duplicate `stw(96, 187)`
+anchor, leaving fw90's final-state writes executing after the fw91
+block) clobbered the three st words and 9 words of page 3. Removed in
+v87.
+
+**fw92 (wm0 v87, refire) — fully clean**: st[96]=192, st[101]=2,
+st[100]=3080, st[107]=0, double done magic (st[121] + word[5])
+intact, zero traps, HB ticking, double-read SAME.
+
+**Page analysis (the payoff):**
+
+- **`0xe0043000` = the PHY calibration (CAL) module**, with vendor
+  source paths leaked in the string table:
+  `nonopen_patch/wf_wm/cal/6639/hal_cal_flow_rom_patch.c` and
+  `hal_cal_manu_rom_patch.c`. Strings cover: eFuse processing
+  (`Efuse Proc Efuse(%x)WF(%d)Reg(%x)...`, `phyCalRfAdieEfuseSetting`
+  `ce Bypass!`), `CAL_VER Check Fail/Pass`, backup calibration data
+  (`g_fgPhyCalUseBackupData`), calibration pause/skip flags
+  (`g_fgCalPause`, the format at `0xe0043a38` that `0xe002a140`
+  logs), **DPD/EPA gain mode** (`Cal:DPDEpaGainMode Rom %x %x %x`),
+  **trace loss** (`Cal: Trace Loss rom ...`), **TX downlink
+  protection** (`TxDnlProtectionEnable`,
+  `CAL_PROTECTION_LOG_HIGH: RFANT[%d] PGP[%d] BW[%d] ...`), RC-start
+  register values (`RC start: 0xe51/0xE59`), and the calibration
+  function names `Patch_hal_cal_flow_Init`,
+  `Patch_phyCalPwrOnRomCal`, `phyCalDo`, `Patch_halPhyCalFlowInit`.
+- The "5-entry config table" at `0xe0043c18` (read by the ULM2-
+  registered `0xe002904c`) = **{4 ULM2 pointers `0x02210271-74`, the
+  status-block pointer `0xe0054f70`}** followed by the
+  `Patch_hal_cal_...` string — calibration context handles, not a
+  byte table.
+- **`0xe0055000` = calibration status**: 19 nonzero words — sync-like
+  `0x00115577` ×2, `0xf0007300` ×2, and a structured 12-record table
+  `0x08{0c..10}22{02..05}` (bank/index records), plus `0x00850000`.
+  The status bytes `0xe002a140` reads (+0x29/+0x2b) are currently 0;
+  the flag at `0xe0054b6e` reads **1**.
+- `0xe0054000` is mostly empty (two stray strings).
+
+**Strategic significance**: the registered "MCU functions" are the
+**PHY calibration accessors** — the RF tuning/calibration surface
+(eFuse, gain modes, DPD/EPA, antenna/power/bandwidth protection,
+per-bank calibration records). For the IQ SDR goal this is exactly
+the control plane the RF front-end needs: RF tuning commands go
+through the calibration flow (hal_cal_*), whose state lives in the
+0xe0055xxx status block and whose context handles the WM side can
+read via the registered `0xe002904c`. Next: map the 4 ULM2 pointers
+(`0x02210271-74`) and the calibration record table semantics, then
+the responder RX/response leg can command calibration states.

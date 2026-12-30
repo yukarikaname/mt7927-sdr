@@ -408,9 +408,17 @@ HOLDS the frame** (portal `0x54` reads back our CRC word; counters
 +12/+4 reproduced), and the dumped pages identify the ULM2-registered
 MCU functions as **PHY/DFE config + status accessors** (config table
 `0xe0043c18`, status block `0xe0055xxx`, DFE/PHY poke `0x830ad400`) —
-the WM→MCU RF command surface (§8.22). Next: dump 0xe0043000/
-0xe0055000 pages; the responder contract now has a concrete command
-surface.
+the WM→MCU RF command surface (§8.22). **fw91/fw92 FIRED (2026-12-30): the patch area = the MT6639 PHY
+CALIBRATION subsystem** — `0xe0043000` holds the hal_cal_flow/
+hal_cal_manu strings (eFuse proc, CAL_VER check, backup cal data,
+DPD/EPA gain mode, trace loss, TX downlink protection RFANT/PGP/BW,
+cal function names); the "config table" `0xe0043c18` = {4 ULM2
+pointers + status pointer}; `0xe0055000` = cal status (sync-like
+0x00115577, 12-record 0x08xx22xx table, flag 0xe0054b6e=1). fw91's
+st clobber = a block-replacement leftover tail (removed in v87;
+fw92 refire fully clean, §8.23). The RF control plane for IQ SDR is
+now located: next = map the 4 ULM2 pointers + cal record semantics,
+then the responder RX/response leg.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

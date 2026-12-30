@@ -33,6 +33,13 @@
 
 ## Firmware image hazards
 
+- **Block replacements in main.rs must cut at UNIQUE anchors — a
+  duplicate anchor leaves a silent leftover tail (fw91).** The v85→v86
+  cut matched an earlier duplicate `stw(96, 187);`, so fw90's final-
+  state tail kept executing after the fw91 block: st[96]/st[100]/
+  st[121] reverted to fw90's values and 9 page-3 words were clobbered.
+  After any block replacement, grep for the previous fire's magic
+  value and verify zero occurrences in code.
 - **The done magic must avoid `0x004150xx` and st[121] (fw90).**
   Both got zeroed by the known collateral writers (the
   0x00415000 MCU-heartbeat/capture area ticks and the patch
