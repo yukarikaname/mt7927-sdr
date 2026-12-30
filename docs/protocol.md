@@ -437,3 +437,39 @@ experiment is staged in two independent legs (one variable per fire):
    `validate_rx()`.
 
 Both legs require an explicit fire window before any live test.
+
+
+### 8.9 Host-side SCIF responder model (`firmware/proto/src/scif.rs`)
+
+`ScifResponder` is a pure host-side model of the decoded patch responder,
+written so the init/hook sequence, wake/sleep state machine, TX engine
+and callback, and RX validation can be exercised offline before the
+fw74 RX dump and a fire window:
+
+- `init_internal()` mirrors `0xe002099c` (only from state 0 -> state 1,
+  zero indices/counters/slots, clear control bit 30) and exports the four
+  gp hook targets as `SCIF_INIT_HOOKS`.
+- `enqueue(api, time, payload)` mirrors `0xe00213c2`: APIs 0/1/3/5/7
+  consume/post-increment the `+0x270` counter, APIs 2/4/6 reuse the
+  signed `+0x18` seed, API 1 moves state to 2, API 5 stores payload bytes,
+  and a pending slot at the enqueue index returns `QueueFull` (resetting
+  the expected RX seq as the firmware does).
+- `wake(time)` mirrors the wake step: states 1/2 only, OR `0xff00` into
+  both wake registers, clear status bit 5, enqueue API 2, state -> 3.
+- `sleep(time)` mirrors the SLP/ack step: requires state 3 and a free TX
+  slot, enqueues API 4, state -> 6, clears expected RX seq.
+- `tx_engine()` mirrors `0xe0020f04`: ctl_state gate (bypassed for state 3
+  or cmd 1/4), 12-byte header (16 for API 5) + up to `0xdc` payload bytes
+  per call, and the cmd 2/6 zero-FIFO/MCR workaround. `tx_callback()`
+  mirrors `0xe00211aa`: requires ctl_state 2, completes at progress >=
+  `len + 4` (11), advances the TX index.
+- `rx_frame(buf)` validates with `validate_rx()` against the expected RX
+  seq, advances it on success, and reports `IgnoredWake` for cmd 2 outside
+  states 1/2 (the exact advance-on-ignore order still needs the fw74 RX
+  dump to confirm).
+
+26 proto unit tests pass, covering the init/hook table, sequence-source
+split and 21-slot queue-full path, wake/TX/sleep flow, sleep busy/ctl
+gating, workaround and API 5 chunking, and RX error/wake dispositions.
+The model is not yet wired into wm0; the first live use is the staged
+fw74 RX dump followed by the two-leg TX experiment in §8.8.

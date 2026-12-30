@@ -319,7 +319,12 @@ parser dump staged.** wm0 v69 (`gen 0x20000043`) dumps sec-1
 `st[107]` mismatch, `st[121]` done). This is the RX half the fw73 TX
 decode left at `0xe0021800+`; no SCIF register writes yet. Release
 build 8200 B, script `build/fire/fw74.sh` passes `sh -n`; waiting for
-an explicit fire window.
+an explicit fire window. The
+host-side `ScifResponder` model in `firmware/proto/src/scif.rs` now
+implements the decoded init/hook table, queue/seq rules, wake/sleep
+state machine, TX engine/callback (incl. workaround + API 5 chunking)
+and RX validation/dispositions with 6 new tests (26 proto tests total),
+ready to drive the post-fw74 TX experiment.
 **fw72 UPDATE (2026-12-30) — vendor-mode driver gate restores 6 GHz
 Wi-Fi (Band 4, 50 channels; lab 6 GHz association verified), but NOT
 the IQ SDR path: 6 GHz IQ capture still requires FW-1/tuning (items 1

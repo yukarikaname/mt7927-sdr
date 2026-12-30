@@ -280,6 +280,551 @@ pub fn validate_rx(buf: &[u8], expected_seq: u16) -> Result<ScifHeader, ScifRxEr
     Ok(hdr)
 }
 
+// ---------------------------------------------------------------------------
+// Host-side SCIF responder/state-machine model
+// ---------------------------------------------------------------------------
+
+/// Feature-API dispatcher address exported by patch sec-1 (`0xe0020a9e`).
+pub const SCIF_FEATURE_DISPATCH_ADDR: u32 = 0xe002_0a9e;
+/// Internal SCIF init routine called by feature API 0 (`0xe002099c`).
+pub const SCIF_INIT_INTERNAL_ADDR: u32 = 0xe002_099c;
+/// gp-relative slot offsets patched by `_scif_init_internal`.
+pub const SCIF_GP_API3_HANDLER_OFF: u32 = 0x12460;
+/// gp-relative slot offset for feature API 2 handler.
+pub const SCIF_GP_API2_HANDLER_OFF: u32 = 0x12464;
+/// gp-relative slot offset for the SCIF FIFO writer hook.
+pub const SCIF_GP_FIFO_WRITER_OFF: u32 = 0x122fc;
+/// gp-relative slot offset for the SCIF LISR logger hook.
+pub const SCIF_GP_LISR_LOGGER_OFF: u32 = 0x122e4;
+/// Feature API 3 handler target after init (`0xe0020182`).
+pub const SCIF_API3_HANDLER_ADDR: u32 = 0xe002_0182;
+/// Feature API 2 handler target after init (`0xe00201a0`).
+pub const SCIF_API2_HANDLER_ADDR: u32 = 0xe002_01a0;
+/// Patch-owned FIFO writer target after init (`0xe00200b0`).
+pub const SCIF_FIFO_WRITER_ADDR: u32 = 0xe002_00b0;
+/// Patch-owned LISR logger target after init (`0xe002015e`).
+pub const SCIF_LISR_LOGGER_ADDR: u32 = 0xe002_015e;
+
+/// SCIF transport register addresses (decoded from sec-1, docs/protocol.md §8).
+pub const SCIF_REG_IRQMSK: u32 = 0x7c08_f02c;
+/// TX FIFO free-space field lives at `SCIF_REG_FIFO_SPACE[23:16]`.
+pub const SCIF_REG_FIFO_SPACE: u32 = 0x7c08_f048;
+/// TX FIFO write portal.
+pub const SCIF_REG_TX_FIFO: u32 = 0x7c08_f054;
+/// SCIF status register (bit 5 cleared during wake setup).
+pub const SCIF_REG_STATUS: u32 = 0x7c08_f05c;
+/// MCR register probed by the cmd 2/6 workaround.
+pub const SCIF_REG_MCR: u32 = 0x7c08_e010;
+/// Control register with bit 30 handling / wake setup.
+pub const SCIF_REG_CTRL: u32 = 0x7c08_f040;
+/// Control state; TX callback requires value 2.
+pub const SCIF_REG_CTL_STATE: u32 = 0x7c05_b150;
+/// Peer-power register (`otherOn` is bit 9).
+pub const SCIF_REG_PEER_POWER: u32 = 0x7001_3014;
+/// First wake register (`|= 0xff00` during wake setup).
+pub const SCIF_REG_WAKE_A: u32 = 0x7c08_f014;
+/// Second wake register (`|= 0xff00` during wake setup).
+pub const SCIF_REG_WAKE_B: u32 = 0x7c08_f044;
+
+/// The four gp hooks installed by `_scif_init_internal`:
+/// `(gp-relative offset, patched target address)`.
+pub const SCIF_INIT_HOOKS: [(u32, u32); 4] = [
+    (SCIF_GP_API3_HANDLER_OFF, SCIF_API3_HANDLER_ADDR),
+    (SCIF_GP_API2_HANDLER_OFF, SCIF_API2_HANDLER_ADDR),
+    (SCIF_GP_FIFO_WRITER_OFF, SCIF_FIFO_WRITER_ADDR),
+    (SCIF_GP_LISR_LOGGER_OFF, SCIF_LISR_LOGGER_ADDR),
+];
+
+/// Queue-state mirror of [`SCIF_STATE_UNINIT`] etc. for the host model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScifSlotModel {
+    pending: u32,
+    progress: u16,
+    header: [u8; SCIF_HDR_LEN],
+    payload: Option<Vec<u8>>,
+}
+
+impl Default for ScifSlotModel {
+    fn default() -> Self {
+        Self {
+            pending: 0,
+            progress: 0,
+            header: [0; SCIF_HDR_LEN],
+            payload: None,
+        }
+    }
+}
+
+/// Queue enqueue errors (see `0xe00213c2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifEnqueueError {
+    /// API id above [`SCIF_APID_MAX`] (`invalid api:%d`).
+    InvalidApi(u8),
+    /// Slot at the enqueue index is still pending (`tx_queue_full`).
+    QueueFull,
+}
+
+/// Wake-step failures (`0xe00215ac` arg 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifWakeError {
+    /// cmd_wake is only allowed when queue state is 1 or 2.
+    Ignored {
+        /// Current queue state.
+        state: u32,
+    },
+    /// The enqueue ring is full.
+    QueueFull,
+}
+
+/// Sleep/ack-step failures (`0xe00215ac` arg 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifSleepError {
+    /// The sleep step requires queue state 3.
+    NotArmed {
+        /// Current queue state.
+        state: u32,
+    },
+    /// The slot at the TX index is still pending (`dropping slp cmd`).
+    TxBusy {
+        /// TX index whose slot is pending.
+        slot: u8,
+    },
+    /// The enqueue ring is full.
+    QueueFull,
+}
+
+/// Outcome of one TX-engine call (`0xe0020f04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifTxOutcome {
+    /// No pending slot at the TX index.
+    Empty,
+    /// ctl_state is not 2 and no bypass applies (`Tx pending`).
+    PendingCtlState {
+        /// Observed ctl_state.
+        ctl_state: u32,
+    },
+    /// The cmd 2/6 zero-length/FIFO-empty/MCR workaround accepted the packet.
+    Workaround {
+        /// Slot completed by the workaround.
+        slot: u8,
+        /// Command id.
+        cmd: u16,
+    },
+    /// Header (and one cmd 5 payload chunk, if any) pushed to the TX FIFO.
+    Sent {
+        /// Slot index.
+        slot: u8,
+        /// Command id.
+        cmd: u16,
+        /// Sequence number.
+        seq: u16,
+        /// Bytes pushed to the FIFO in this call.
+        bytes: usize,
+        /// Accumulated slot progress after the push.
+        progress: u16,
+    },
+}
+
+/// Outcome of one TX-callback call (`0xe00211aa`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifTxCallbackOutcome {
+    /// TX callback requires ctl_state == 2.
+    WrongCtlState(u32),
+    /// No pending slot at the TX index.
+    Empty,
+    /// The slot is still in progress.
+    Pending {
+        /// Bytes pushed so far.
+        progress: u16,
+        /// Completion threshold (`len + 4`, i.e. 11 for len=7).
+        threshold: u16,
+    },
+    /// Slot completed and the TX index advanced.
+    Completed {
+        /// Completed slot.
+        slot: u8,
+        /// Command id.
+        cmd: u16,
+        /// Sequence number.
+        seq: u16,
+        /// Whether the next TX slot is already pending.
+        next_pending: bool,
+    },
+}
+
+/// RX dispatch result after header validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifRxDisposition {
+    /// Frame accepted for dispatch.
+    Accepted(ScifHeader),
+    /// Valid `cmd_wake` ignored because queue state was not 1/2.
+    IgnoredWake {
+        /// Current queue state.
+        state: u32,
+    },
+}
+
+/// Timers armed by the TX engine (0 disarmed; reference values are 100/300 ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScifTimers {
+    /// TX/ack timeout timer (300 ms in the engine).
+    pub tx_ack_ms: u16,
+    /// Idle/retry timer (100 ms in the engine).
+    pub idle_ms: u16,
+}
+
+/// Host-side model of the patch SCIF responder (TX queue, wake/sleep state
+/// machine, TX engine/callback, RX validation/seq accounting).
+///
+/// This mirrors the decoded behavior in `docs/protocol.md` §8 and is meant
+/// to drive offline tests and the future wm0 bring-up. It does not touch
+/// hardware; the RX slot layout at `0xe0021800+` is still to be confirmed by
+/// the fw74 dump.
+#[derive(Debug, Clone)]
+pub struct ScifResponder {
+    state: u32,
+    seq_seed: i16,
+    wake_arg: u8,
+    tx_idx: u8,
+    enqueue_idx: u8,
+    slots: [ScifSlotModel; SCIF_QUEUE_DEPTH as usize],
+    seq_counter: u16,
+    expected_rx_seq: u16,
+    ctl_state: u32,
+    free_space: u16,
+    mcr: u32,
+    status: u32,
+    ctrl: u32,
+    wake_reg_a: u32,
+    wake_reg_b: u32,
+    aux: [u8; 10],
+    tx_fifo: Vec<u8>,
+    timers: ScifTimers,
+}
+
+impl Default for ScifResponder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScifResponder {
+    /// Fresh, uninitialized responder (queue state 0, TX callback disabled).
+    pub fn new() -> Self {
+        Self {
+            state: SCIF_STATE_UNINIT,
+            seq_seed: 0,
+            wake_arg: 0,
+            tx_idx: 0,
+            enqueue_idx: 0,
+            slots: core::array::from_fn(|_| ScifSlotModel::default()),
+            seq_counter: 0,
+            expected_rx_seq: 0,
+            ctl_state: 0,
+            free_space: 0xffff,
+            mcr: 0,
+            status: 0x20,
+            ctrl: 1 << 30,
+            wake_reg_a: 0,
+            wake_reg_b: 0,
+            aux: [0; 10],
+            tx_fifo: Vec::new(),
+            timers: ScifTimers::default(),
+        }
+    }
+
+    /// Replicate `_scif_init_internal` (`0xe002099c`): only when the queue
+    /// is uninitialized, set state 1, indices/counters to zero, install the
+    /// gp hook table (returned as [`SCIF_INIT_HOOKS`]), and clear control
+    /// bit 30. Returns true when this call performed initialization.
+    pub fn init_internal(&mut self) -> bool {
+        if self.state != SCIF_STATE_UNINIT {
+            return false;
+        }
+        self.state = 1;
+        self.tx_idx = 0;
+        self.enqueue_idx = 0;
+        self.seq_counter = 0;
+        self.expected_rx_seq = 0;
+        self.seq_seed = 0;
+        self.wake_arg = 0;
+        self.aux = [0; 10];
+        for s in &mut self.slots {
+            *s = ScifSlotModel::default();
+        }
+        self.ctrl &= !(1 << 30);
+        true
+    }
+
+    /// Queue state word.
+    pub fn state(&self) -> u32 {
+        self.state
+    }
+    /// Current TX (consumer) index.
+    pub fn tx_index(&self) -> u8 {
+        self.tx_idx
+    }
+    /// Current RX/enqueue (producer) index.
+    pub fn enqueue_index(&self) -> u8 {
+        self.enqueue_idx
+    }
+    /// Shared incrementing sequence counter.
+    pub fn seq_counter(&self) -> u16 {
+        self.seq_counter
+    }
+    /// Expected inbound RX sequence number.
+    pub fn expected_rx_seq(&self) -> u16 {
+        self.expected_rx_seq
+    }
+    /// Set ctl_state (2 enables the TX callback and normal engine path).
+    pub fn set_ctl_state(&mut self, v: u32) {
+        self.ctl_state = v;
+    }
+    /// Set the FIFO free-space field (used by the workaround condition).
+    pub fn set_free_space(&mut self, v: u16) {
+        self.free_space = v;
+    }
+    /// Set MCR (used by the workaround condition).
+    pub fn set_mcr(&mut self, v: u32) {
+        self.mcr = v;
+    }
+    /// Set the signed `+0x18` sequence seed used by APIs 2/4/6.
+    pub fn set_seq_seed(&mut self, v: i16) {
+        self.seq_seed = v;
+    }
+    /// Set the wake-arg byte at `+0x20`.
+    pub fn set_wake_arg(&mut self, v: u8) {
+        self.wake_arg = v;
+    }
+    /// Access a slot's pending flag.
+    pub fn slot_pending(&self, idx: u8) -> bool {
+        self.slots[idx as usize].pending != 0
+    }
+    /// Access a slot's byte progress.
+    pub fn slot_progress(&self, idx: u8) -> u16 {
+        self.slots[idx as usize].progress
+    }
+    /// Decode a slot's stored header (if it has one).
+    pub fn slot_header(&self, idx: u8) -> Option<ScifHeader> {
+        ScifHeader::decode(&self.slots[idx as usize].header)
+    }
+    /// Currently armed timers.
+    pub fn timers(&self) -> ScifTimers {
+        self.timers
+    }
+    /// Wake register A value after wake setup.
+    pub fn wake_reg_a(&self) -> u32 {
+        self.wake_reg_a
+    }
+    /// Wake register B value after wake setup.
+    pub fn wake_reg_b(&self) -> u32 {
+        self.wake_reg_b
+    }
+    /// Drain bytes pushed to the modeled TX FIFO.
+    pub fn take_tx_bytes(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.tx_fifo)
+    }
+
+    /// Enqueue one packet (`0xe00213c2`). Returns the slot index.
+    ///
+    /// APIs 0/1/3/5/7 take and post-increment `+0x270`; APIs 2/4/6 use the
+    /// signed halfword at `+0x18` as-is. API 1 sets queue state 2. API 5
+    /// stores the optional payload bytes for chunked TX after the 16-byte
+    /// header.
+    pub fn enqueue(
+        &mut self,
+        api: u8,
+        time: u16,
+        payload: Option<&[u8]>,
+    ) -> Result<u8, ScifEnqueueError> {
+        if api > SCIF_APID_MAX {
+            return Err(ScifEnqueueError::InvalidApi(api));
+        }
+        let idx = self.enqueue_idx;
+        if self.slots[idx as usize].pending != 0 {
+            self.expected_rx_seq = 0;
+            return Err(ScifEnqueueError::QueueFull);
+        }
+        let seq = if uses_counter_seq(api) {
+            let s = self.seq_counter;
+            self.seq_counter = self.seq_counter.wrapping_add(1);
+            s
+        } else {
+            self.seq_seed as u16
+        };
+        let hdr = ScifHeader::new(time, api as u16, seq, 0, 0, 0);
+        self.slots[idx as usize] = ScifSlotModel {
+            pending: 1,
+            progress: 0,
+            header: hdr.encode(),
+            payload: payload.map(|p| p.to_vec()),
+        };
+        if api == SCIF_APID_1 {
+            self.state = SCIF_STATE_WAKE_READY;
+        }
+        self.enqueue_idx = next_slot_index(idx);
+        Ok(idx)
+    }
+
+    /// State-machine wake step (`0xe00215ac` arg 1): allowed in states 1/2;
+    /// ORs `0xff00` into both wake registers, enqueues API 2 (`cmd_wake`),
+    /// moves state to 3, clears bit 5 of the status register and the
+    /// 10-byte aux block.
+    pub fn wake(&mut self, time: u16) -> Result<u8, ScifWakeError> {
+        if self.state != 1 && self.state != SCIF_STATE_WAKE_READY {
+            return Err(ScifWakeError::Ignored { state: self.state });
+        }
+        let _ = self.wake_arg; // passed to ROM hook 0x80c61c in firmware
+        self.wake_reg_a |= 0xff00;
+        self.wake_reg_b |= 0xff00;
+        self.status &= !(1 << 5);
+        let idx = self
+            .enqueue(SCIF_APID_2, time, None)
+            .map_err(|_| ScifWakeError::QueueFull)?;
+        self.state = SCIF_STATE_SLEEP_ARMED;
+        self.aux = [0; 10];
+        Ok(idx)
+    }
+
+    /// State-machine sleep/ack step (`0xe00215ac` arg 3): requires state 3
+    /// and an empty slot at the TX index, then enqueues API 4 (SLP ack),
+    /// moves state to 6 and resets the expected RX sequence to zero.
+    pub fn sleep(&mut self, time: u16) -> Result<u8, ScifSleepError> {
+        if self.state != SCIF_STATE_SLEEP_ARMED {
+            return Err(ScifSleepError::NotArmed { state: self.state });
+        }
+        if self.slots[self.tx_idx as usize].pending != 0 {
+            return Err(ScifSleepError::TxBusy { slot: self.tx_idx });
+        }
+        let idx = self
+            .enqueue(SCIF_APID_4, time, None)
+            .map_err(|_| ScifSleepError::QueueFull)?;
+        self.state = SCIF_STATE_ACK_SENT;
+        self.expected_rx_seq = 0;
+        Ok(idx)
+    }
+
+    /// One TX-engine step (`0xe0020f04`). Pushes a 12-byte header (16 bytes
+    /// for API 5) and, for API 5, at most `0xdc` payload bytes per call.
+    pub fn tx_engine(&mut self) -> ScifTxOutcome {
+        let idx = self.tx_idx;
+        if self.slots[idx as usize].pending == 0 {
+            return ScifTxOutcome::Empty;
+        }
+        let hdr = self.slots[idx as usize].header;
+        let Some(hdr) = ScifHeader::decode(&hdr) else {
+            return ScifTxOutcome::Empty;
+        };
+        let cmd = hdr.cmd;
+        if self.ctl_state != 2
+            && self.state != SCIF_STATE_SLEEP_ARMED
+            && cmd != SCIF_APID_1 as u16
+            && cmd != SCIF_APID_4 as u16
+        {
+            return ScifTxOutcome::PendingCtlState {
+                ctl_state: self.ctl_state,
+            };
+        }
+        let progress = self.slots[idx as usize].progress;
+        if (cmd == SCIF_APID_2 as u16 || cmd == SCIF_APID_6 as u16)
+            && progress == 12
+            && self.free_space == 0
+            && self.mcr != 0
+        {
+            self.slots[idx as usize] = ScifSlotModel::default();
+            self.tx_idx = next_slot_index(idx);
+            self.timers.tx_ack_ms = 0;
+            return ScifTxOutcome::Workaround { slot: idx, cmd };
+        }
+        let mut pushed = 0usize;
+        if progress == 0 {
+            let hdr_len = if cmd == SCIF_APID_5 as u16 {
+                SCIF_HDR_LEN
+            } else {
+                12
+            };
+            self.tx_fifo
+                .extend_from_slice(&self.slots[idx as usize].header[..hdr_len]);
+            self.slots[idx as usize].progress = self.slots[idx as usize]
+                .progress
+                .wrapping_add(hdr_len as u16);
+            pushed += hdr_len;
+        }
+        if cmd == SCIF_APID_5 as u16 {
+            let cur = self.slots[idx as usize].progress;
+            if cur >= 16 {
+                if let Some(payload) = self.slots[idx as usize].payload.clone() {
+                    let off = (cur - 16) as usize;
+                    if off < payload.len() {
+                        let chunk = (payload.len() - off).min(0xdc);
+                        self.tx_fifo.extend_from_slice(&payload[off..off + chunk]);
+                        self.slots[idx as usize].progress = cur.wrapping_add(chunk as u16);
+                        pushed += chunk;
+                    }
+                }
+            }
+        }
+        self.free_space = self.free_space.saturating_sub(pushed as u16);
+        self.timers.tx_ack_ms = 300;
+        self.timers.idle_ms = 100;
+        ScifTxOutcome::Sent {
+            slot: idx,
+            cmd,
+            seq: hdr.seq,
+            bytes: pushed,
+            progress: self.slots[idx as usize].progress,
+        }
+    }
+
+    /// One TX-callback step (`0xe00211aa`): requires ctl_state 2; completes
+    /// the slot when progress reached `header.len + 4`, clears it, advances
+    /// the TX index and reports whether the next slot is already pending.
+    pub fn tx_callback(&mut self) -> ScifTxCallbackOutcome {
+        if self.ctl_state != 2 {
+            return ScifTxCallbackOutcome::WrongCtlState(self.ctl_state);
+        }
+        let idx = self.tx_idx;
+        if self.slots[idx as usize].pending == 0 {
+            return ScifTxCallbackOutcome::Empty;
+        }
+        let hdr_bytes = self.slots[idx as usize].header;
+        let hdr =
+            ScifHeader::decode(&hdr_bytes).unwrap_or_else(|| ScifHeader::new(0, 0, 0, 0, 0, 0));
+        let threshold = hdr.len.wrapping_add(4);
+        let progress = self.slots[idx as usize].progress;
+        if progress < threshold {
+            return ScifTxCallbackOutcome::Pending {
+                progress,
+                threshold,
+            };
+        }
+        self.slots[idx as usize] = ScifSlotModel::default();
+        self.tx_idx = next_slot_index(idx);
+        let next_pending = self.slots[self.tx_idx as usize].pending != 0;
+        if !next_pending {
+            self.timers.idle_ms = 100;
+        }
+        ScifTxCallbackOutcome::Completed {
+            slot: idx,
+            cmd: hdr.cmd,
+            seq: hdr.seq,
+            next_pending,
+        }
+    }
+
+    /// Validate an inbound frame and advance the expected RX sequence on
+    /// success. A valid `cmd_wake` (cmd 2) is ignored unless queue state is
+    /// 1 or 2 (mirrors `[scif][w] ignore cmd_wake. sta:0x%x`).
+    pub fn rx_frame(&mut self, buf: &[u8]) -> Result<ScifRxDisposition, ScifRxError> {
+        let hdr = validate_rx(buf, self.expected_rx_seq)?;
+        self.expected_rx_seq = self.expected_rx_seq.wrapping_add(1);
+        if hdr.cmd == SCIF_APID_2 as u16 && self.state != 1 && self.state != 2 {
+            return Ok(ScifRxDisposition::IgnoredWake { state: self.state });
+        }
+        Ok(ScifRxDisposition::Accepted(hdr))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +913,308 @@ mod tests {
                 received: 0x12
             })
         );
+    }
+
+    #[test]
+    fn responder_init_and_hooks() {
+        let mut r = ScifResponder::new();
+        assert_eq!(r.state(), SCIF_STATE_UNINIT);
+        assert_eq!(r.tx_index(), 0);
+        assert_eq!(r.enqueue_index(), 0);
+        assert!(r.init_internal());
+        assert_eq!(r.state(), 1);
+        assert!(!r.init_internal(), "second init must be a no-op");
+        assert_eq!(r.seq_counter(), 0);
+        assert_eq!(r.expected_rx_seq(), 0);
+        // gp hook table installed by _scif_init_internal.
+        assert_eq!(SCIF_INIT_HOOKS.len(), 4);
+        assert_eq!(
+            SCIF_INIT_HOOKS[0],
+            (SCIF_GP_API3_HANDLER_OFF, SCIF_API3_HANDLER_ADDR)
+        );
+        assert_eq!(
+            SCIF_INIT_HOOKS[1],
+            (SCIF_GP_API2_HANDLER_OFF, SCIF_API2_HANDLER_ADDR)
+        );
+        assert_eq!(
+            SCIF_INIT_HOOKS[2],
+            (SCIF_GP_FIFO_WRITER_OFF, SCIF_FIFO_WRITER_ADDR)
+        );
+        assert_eq!(
+            SCIF_INIT_HOOKS[3],
+            (SCIF_GP_LISR_LOGGER_OFF, SCIF_LISR_LOGGER_ADDR)
+        );
+    }
+
+    #[test]
+    fn responder_enqueue_seq_sources_and_queue_full() {
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        r.set_seq_seed(-1234);
+
+        // Counter APIs consume and post-increment +0x270.
+        assert_eq!(r.enqueue(SCIF_APID_0, 0x11, None).unwrap(), 0);
+        assert_eq!(r.enqueue(SCIF_APID_1, 0x12, None).unwrap(), 1);
+        assert_eq!(r.state(), SCIF_STATE_WAKE_READY);
+        assert_eq!(r.enqueue(SCIF_APID_3, 0x13, None).unwrap(), 2);
+        assert_eq!(r.enqueue(SCIF_APID_5, 0x14, None).unwrap(), 3);
+        assert_eq!(r.enqueue(SCIF_APID_7, 0x15, None).unwrap(), 4);
+        assert_eq!(r.seq_counter(), 5);
+        assert_eq!(r.slot_header(0).unwrap().seq, 0);
+        assert_eq!(r.slot_header(1).unwrap().seq, 1);
+        assert_eq!(r.slot_header(3).unwrap().seq, 3);
+        assert_eq!(r.slot_header(4).unwrap().seq, 4);
+
+        // Signed-seq APIs reuse +0x18 without touching the counter.
+        assert_eq!(r.enqueue(SCIF_APID_2, 0x16, None).unwrap(), 5);
+        assert_eq!(r.enqueue(SCIF_APID_4, 0x17, None).unwrap(), 6);
+        assert_eq!(r.enqueue(SCIF_APID_6, 0x18, None).unwrap(), 7);
+        let seed = (-1234i16) as u16;
+        assert_eq!(r.slot_header(5).unwrap().seq, seed);
+        assert_eq!(r.slot_header(6).unwrap().seq, seed);
+        assert_eq!(r.slot_header(7).unwrap().seq, seed);
+        assert_eq!(r.seq_counter(), 5);
+
+        assert_eq!(r.enqueue(8, 0, None), Err(ScifEnqueueError::InvalidApi(8)));
+
+        // Fill the remaining 13 slots; the 22nd enqueue is queue-full and
+        // resets the expected RX seq.
+        for i in 8..SCIF_QUEUE_DEPTH as u32 {
+            assert_eq!(
+                r.enqueue(SCIF_APID_0, 0x20 + i as u16, None).unwrap(),
+                i as u8
+            );
+        }
+        assert_eq!(r.enqueue_index(), 0);
+        assert_eq!(r.expected_rx_seq(), 0);
+        assert_eq!(
+            r.enqueue(SCIF_APID_0, 0x99, None),
+            Err(ScifEnqueueError::QueueFull)
+        );
+        assert!(r.slot_pending(0));
+        assert!(r.slot_pending(20));
+    }
+
+    #[test]
+    fn responder_wake_tx_sleep_flow() {
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        r.set_seq_seed(0x0042);
+        r.set_ctl_state(2);
+
+        // Wake from state 1: registers |= 0xff00, status bit5 cleared,
+        // API 2 enqueued, state -> 3.
+        let wake_slot = r.wake(0x100).unwrap();
+        assert_eq!(wake_slot, 0);
+        assert_eq!(r.state(), SCIF_STATE_SLEEP_ARMED);
+        assert_eq!(r.wake_reg_a(), 0xff00);
+        assert_eq!(r.wake_reg_b(), 0xff00);
+        assert_eq!(r.slot_header(0).unwrap().cmd, SCIF_APID_2 as u16);
+        assert_eq!(r.slot_header(0).unwrap().seq, 0x0042);
+        // A second wake is ignored outside state 1/2.
+        assert_eq!(r.wake(0x101), Err(ScifWakeError::Ignored { state: 3 }));
+
+        // Engine pushes the first 12 header bytes; callback completes the
+        // slot (progress 12 >= len+4 = 11) and advances the TX index.
+        assert_eq!(
+            r.tx_engine(),
+            ScifTxOutcome::Sent {
+                slot: 0,
+                cmd: 2,
+                seq: 0x0042,
+                bytes: 12,
+                progress: 12
+            }
+        );
+        assert_eq!(r.slot_progress(0), 12);
+        assert_eq!(r.timers().tx_ack_ms, 300);
+        assert_eq!(r.timers().idle_ms, 100);
+        let wire = r.take_tx_bytes();
+        assert_eq!(wire.len(), 12);
+        let hdr = r.slot_header(0).unwrap();
+        assert_eq!(wire[..], hdr.encode()[..12]);
+        let mut full = [0u8; SCIF_HDR_LEN];
+        full[..SCIF_CRC_LEN].copy_from_slice(&wire);
+        assert!(scif_crc_valid(&full));
+        assert_eq!((hdr.cmd, hdr.seq, hdr.time), (2, 0x0042, 0x100));
+        assert!(r.take_tx_bytes().is_empty());
+
+        assert_eq!(
+            r.tx_callback(),
+            ScifTxCallbackOutcome::Completed {
+                slot: 0,
+                cmd: 2,
+                seq: 0x0042,
+                next_pending: false
+            }
+        );
+        assert_eq!(r.tx_index(), 1);
+        assert!(!r.slot_pending(0));
+        assert_eq!(r.tx_engine(), ScifTxOutcome::Empty);
+
+        // Sleep step requires state 3 and a free TX slot; enqueues API 4,
+        // moves to state 6 and zeroes expected RX seq.
+        // Advance expected RX seq with one valid frame before sleep.
+        let frame = ScifHeader::new(1, SCIF_APID_0 as u16, 0, 0, 0, 0).encode();
+        r.rx_frame(&frame).unwrap();
+        assert_eq!(r.expected_rx_seq(), 1);
+        let slp_slot = r.sleep(0x102).unwrap();
+        assert_eq!(slp_slot, 1);
+        assert_eq!(r.state(), SCIF_STATE_ACK_SENT);
+        assert_eq!(r.expected_rx_seq(), 0);
+        assert_eq!(r.slot_header(1).unwrap().cmd, SCIF_APID_4 as u16);
+        assert_eq!(r.slot_header(1).unwrap().seq, 0x0042);
+        assert_eq!(r.sleep(0x103), Err(ScifSleepError::NotArmed { state: 6 }));
+    }
+
+    #[test]
+    fn responder_sleep_tx_busy_and_ctl_gate() {
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        // Enqueue an API 0 packet while not initialized for ctl_state 2.
+        r.enqueue(SCIF_APID_0, 0x20, None).unwrap();
+        assert_eq!(r.state(), 1);
+        assert_eq!(
+            r.tx_engine(),
+            ScifTxOutcome::PendingCtlState { ctl_state: 0 }
+        );
+        // Move to state 3 (wake) while slot 0 is pending at tx_idx 0.
+        r.set_ctl_state(2);
+        assert_eq!(r.wake(0x21).unwrap(), 1);
+        assert_eq!(r.state(), SCIF_STATE_SLEEP_ARMED);
+        assert_eq!(r.sleep(0x22), Err(ScifSleepError::TxBusy { slot: 0 }));
+        // TX callback requires ctl_state == 2.
+        r.set_ctl_state(1);
+        assert_eq!(r.tx_callback(), ScifTxCallbackOutcome::WrongCtlState(1));
+        // And engine still runs in state 3 even with ctl_state != 2.
+        let out = r.tx_engine();
+        assert!(matches!(
+            out,
+            ScifTxOutcome::Sent {
+                slot: 0,
+                cmd: 0,
+                bytes: 12,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn responder_workaround_and_api5_payload() {
+        // cmd 2/6 zero-length/FIFO-empty/MCR workaround completes the slot.
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        r.set_ctl_state(2);
+        r.enqueue(SCIF_APID_2, 0x30, None).unwrap();
+        r.set_free_space(0);
+        r.set_mcr(0x1);
+        // First engine call writes the 12-byte header (progress 12).
+        assert!(matches!(
+            r.tx_engine(),
+            ScifTxOutcome::Sent { bytes: 12, .. }
+        ));
+        // Second call hits the workaround condition.
+        assert_eq!(r.tx_engine(), ScifTxOutcome::Workaround { slot: 0, cmd: 2 });
+        assert_eq!(r.tx_index(), 1);
+        assert!(!r.slot_pending(0));
+        assert_eq!(r.timers().tx_ack_ms, 0);
+
+        // API 5 pushes the 16-byte header plus at most 0xdc payload bytes
+        // per engine call.
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        r.set_ctl_state(2);
+        let payload = vec![0xabu8; 0x100];
+        r.enqueue(SCIF_APID_5, 0x40, Some(&payload)).unwrap();
+        assert_eq!(
+            r.tx_engine(),
+            ScifTxOutcome::Sent {
+                slot: 0,
+                cmd: 5,
+                seq: 0,
+                bytes: 16 + 0xdc,
+                progress: 16 + 0xdc_u16
+            }
+        );
+        let first = r.take_tx_bytes();
+        assert_eq!(first.len(), 16 + 0xdc);
+        assert_eq!(&first[..16], &r.slot_header(0).unwrap().encode());
+        assert!(first[16..].iter().all(|&b| b == 0xab));
+        assert_eq!(
+            r.tx_engine(),
+            ScifTxOutcome::Sent {
+                slot: 0,
+                cmd: 5,
+                seq: 0,
+                bytes: 0x24,
+                progress: 16 + 0x100
+            }
+        );
+        assert_eq!(r.take_tx_bytes().len(), 0x24);
+        // Exhausted payload: no more bytes, progress unchanged.
+        assert_eq!(
+            r.tx_engine(),
+            ScifTxOutcome::Sent {
+                slot: 0,
+                cmd: 5,
+                seq: 0,
+                bytes: 0,
+                progress: 16 + 0x100
+            }
+        );
+    }
+
+    #[test]
+    fn responder_rx_validation_and_wake_disposition() {
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        r.set_seq_seed(0);
+
+        let frame = ScifHeader::new(0x55, SCIF_APID_0 as u16, 0, 0, 0, 0).encode();
+        assert_eq!(
+            r.rx_frame(&frame),
+            Ok(ScifRxDisposition::Accepted(
+                ScifHeader::decode(&frame).unwrap()
+            ))
+        );
+        assert_eq!(r.expected_rx_seq(), 1);
+        // Duplicate/misordered seq is rejected without advancing.
+        assert_eq!(
+            r.rx_frame(&frame),
+            Err(ScifRxError::BadSeq {
+                expected: 1,
+                received: 0
+            })
+        );
+        assert_eq!(r.expected_rx_seq(), 1);
+        // Corrupt frame rejected.
+        let mut bad = frame;
+        bad[1] ^= 0x10;
+        assert_eq!(r.rx_frame(&bad), Err(ScifRxError::BadCrc));
+        assert_eq!(r.expected_rx_seq(), 1);
+
+        // cmd_wake while state == 1 is accepted and advances seq.
+        let wake = ScifHeader::new(0x56, SCIF_APID_2 as u16, 1, 0, 0, 0).encode();
+        assert!(matches!(
+            r.rx_frame(&wake),
+            Ok(ScifRxDisposition::Accepted(_))
+        ));
+        assert_eq!(r.expected_rx_seq(), 2);
+
+        // Move to state 6: a valid cmd_wake is ignored (seq still advances,
+        // per the RX parser order to be confirmed by the fw74 dump).
+        r.wake(0x57).unwrap(); // state 3
+        r.set_ctl_state(2);
+        r.tx_engine();
+        r.tx_callback();
+        r.sleep(0x58).unwrap(); // state 6
+                                // sleep() zeroed expected_rx_seq, so the next valid frame is seq 0.
+        let wake2 = ScifHeader::new(0x59, SCIF_APID_2 as u16, 0, 0, 0, 0).encode();
+        assert_eq!(
+            r.rx_frame(&wake2),
+            Ok(ScifRxDisposition::IgnoredWake { state: 6 })
+        );
+        assert_eq!(r.expected_rx_seq(), 1);
     }
 
     #[test]
