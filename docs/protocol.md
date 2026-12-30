@@ -574,6 +574,45 @@ expected — this proves the WM-side hardware path only. The protocol-
 level leg (patch alive, RX parser responding) needs the vendor-WM path
 and is a separate future experiment.
 
+**fw75 RESULT (fired 2026-12-30, 0 mismatches, `st[96]=80`).** All
+criteria met; 12 baseline→post diffs, and the `0x7c08f000` block turned
+out to be **four SCIF channel sub-blocks, stride 0x40, two types**:
+
+| Sub-block | Type | Decoded fields (baseline values) |
+|:--|:--|:--|
+| `0xf000` | A | `+0x00=0x34`, `+0x04=1`, `+0x10=0x003f003f`, `+0x14=0x23f` (wake A), `+0x18=0x10001000`, `+0x1c=0x100`, `+0x34=0x401` |
+| `0xf040` | B | `+0x00=0x3f003f`, `+0x04=0x23f` (wake B), `+0x08=0x10001000`, `+0x0c=0x100`, `+0x24=0x4441`, `+0x30=0x00ff00ff`, `+0x34=0x00ff0000`, `+0x38=0x00ff0000` |
+| `0xf080` | A | identical to `0xf000` |
+| `0xf0c0` | B | identical to `0xf040` |
+
+The patch register table maps onto **type B ch1** (`0x7c08f044` wake B,
+`0x7c08f054` TX portal, `0x7c08f048` free-space, `0x7c08f070/74/78` RX
+status) and **type A ch0** (`0x7c08f014` wake A). Observed reactions:
+
+- TX portal accepted the 4 frame words; the **word counter at
+  `0x7c08f058` went 0 → 4** (type B `+0x18`).
+- Wake RMW on ch0/ch1 (`0x23f | 0xff00 = 0xff3f`) — and the wake fields
+  of **ch2/ch3 (`0x7c08f094/0xc4`) flipped identically without being
+  written**: the four channels are hardware-coupled on the wake line.
+- Type B `+0x30/+0x38` RX-status registers reacted to the TX activity:
+  `0x7c08f070: 0x00ff00ff → 0x000000ff` and `0x7c08f078: 0x00ff0000 →
+  0x00000004` (same for `0x7c08f0f0/f8`). `0x7c08f070` is therefore a
+  **status/latch register, not a data portal** (first observation of the
+  fw74-table RX-A register).
+- Free-space `0x7c08f048` stayed `0x10001000` ([23:16] = 0) before and
+  after: the field does not count words the way the TX engine's
+  workaround assumes (MCR was 0 anyway, so the workaround could not
+  fire).
+- `0x70013014 = 0x300`: **otherOn (bit 9) is set** — the link peer is
+  powered. Queue init replication verified (state readback = 1). The
+  firmware CRC16 (`0x28ea`) matches the host computation exactly.
+
+Next probe candidates (one variable per fire): read the type A/B
+sub-blocks before/after each individual leg to isolate which action
+causes the `+0x30/+0x38` reactions; write the RX-side registers
+(`0x7c08f074/078`) read-only first; then attempt a wake→portal→wait→
+poll-`0x7c08f078` loop for an MCU-less RX echo.
+
 The host model side is ready: `firmware/proto/src/scif.rs` has
 `scif_build_tx_frame()` (same CRC/field construction, 31 tests) and the
 RX-side `ScifResponder` extensions (pool/intake/wf_dispatch/staging/

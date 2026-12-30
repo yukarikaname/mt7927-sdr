@@ -33,6 +33,18 @@
 
 ## Firmware image hazards
 
+- **The `0x7c08f000` SCIF block is four coupled channels, stride 0x40,
+  two types (fw75, 2026-12-30).** Types A (`0xf000/0xf080`: wake `+0x14`,
+  `+0x00=0x34`) and B (`0xf040/0xf0c0`: wake `+0x04`, TX portal `+0x14`,
+  word counter `+0x18`, RX status `+0x30/34/38`). Writing the wake line
+  on ch0/ch1 flips ch2/ch3 identically; the free-space field
+  `0x7c08f048[23:16]` reads 0 and does NOT track portal writes (the
+  TX-engine workaround's "FIFO empty" condition is unreliable here);
+  `0x7c08f070` is a status/latch, not an RX data portal. The TX portal
+  itself accepts writes with the MCU dormant and the counter at
+  `0x7c08f058` counts them — the WM-side hardware path is proven
+  without any patch code running.
+
 - **`wm0-fw0.bin` must be the PACKED region-table image, never the raw
   ELF** (fw74, 2026-12-30). `cargo build --release` emits an ELF; the
   bootable RAM image is `tools/build_fw_image.py --wm0 <ELF> --out

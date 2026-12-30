@@ -325,9 +325,14 @@ intake `0xe0022718`, new queue state 5 = "resetting" (drop-all),
 host `ScifResponder` (4 new tests, 31 proto total) and the first SCIF TX
 experiment is staged as wm0 v70/fw75 (`build/fire/fw75.sh`: baseline →
 init-replication → wake → one API-0 frame via `0x7c08f054` → post,
-624-word log, magic `0xDE793200`; protocol.md §8.10) — awaiting a fire
-window. The host HIF L2 dance is dead on MT6639, so wm0 is the only
-proven path to the SCIF registers.
+624-word log, magic `0xDE793200`; protocol.md §8.10). The host HIF L2
+dance is dead on MT6639, so wm0 is the only proven path to the SCIF
+registers. **FW75 FIRED (2026-12-30): the WM-side SCIF hardware path is
+proven** — TX portal accepted the frame (counter `0x7c08f058`: 0→4),
+firmware CRC16 matched, wake RMW + queue init verified, otherOn set;
+and `0x7c08f000` decoded as four coupled SCIF channels (stride 0x40,
+types A/B; §8.10). Next probe: isolate the `+0x30/+0x38` RX-status
+reactions per leg, then RX-register probing.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

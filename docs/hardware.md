@@ -446,4 +446,15 @@ into wm0: **v70/fw75** (staged, `build/fire/fw75.sh`) runs baseline →
 init-replication (pure SRAM writes) → wake setup → one API-0 frame
 (`07123444 00000000 28ea0000 00000000`) through the `0x7c08f054` portal
 → post snapshot, 624 words at `0x00414000` (magic `0xDE793200`).
-Awaiting a fire window.
+**fw75 RESULT (fired 2026-12-30):** `st[96]=80`, 0 readback mismatches,
+all five legs completed. The TX portal accepted the API-0 frame (word
+counter `0x7c08f058`: 0→4), firmware CRC16 matched the host (`0x28ea`),
+wake RMW worked (`0x23f→0xff3f`), queue init replication verified
+(state readback 1), and `0x70013014=0x300` proves otherOn (peer
+powered). Bonus decode: `0x7c08f000` = **four coupled SCIF channels,
+stride 0x40, types A/B** (protocol.md §8.10); writing wake on ch0/ch1
+flipped ch2/ch3 too, and the RX-status registers `0x7c08f070/f8`
+reacted to the TX (status/latch, not data portals). Free-space
+`0x7c08f048[23:16]` stays 0 regardless — the TX-engine workaround
+condition is unreliable on this block. Next: isolate which leg causes
+the `+0x30/+0x38` reactions, then probe the RX-side registers.

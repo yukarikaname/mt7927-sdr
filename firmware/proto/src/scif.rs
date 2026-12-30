@@ -402,6 +402,27 @@ pub const SCIF_REG_MCR_ALT_A: u32 = 0x7c08_e068;
 /// MCR neighbour register 2 (table slot 8).
 pub const SCIF_REG_MCR_ALT_B: u32 = 0x7c08_e06c;
 
+// fw75 live findings: the 0x7c08f000 block is four SCIF channel
+// sub-blocks, stride 0x40, two types (A at 0xf000/0xf080, B at
+// 0xf040/0xf0c0); the patch table maps onto type A ch0 (wake at +0x14)
+// and type B ch1 (wake +0x04, TX portal +0x14, word counter +0x18, RX
+// status +0x30/+0x34/+0x38).
+/// Channel sub-block stride in the `0x7c08f000` block (fw75).
+pub const SCIF_CH_STRIDE: u32 = 0x40;
+/// Type B ch1 TX word counter (`0x7c08f058`): counted the 4 fw75 frame
+/// words 0 -> 4.
+pub const SCIF_REG_TX_CNT: u32 = 0x7c08_f058;
+/// Type B ch1 RX status register 1 (`0x7c08f070`, the fw74 table's
+/// RX-A): a status/latch (0x00ff00ff baseline), NOT a data portal — it
+/// reacted to TX activity (fw75).
+pub const SCIF_REG_RX_STATUS: u32 = 0x7c08_f070;
+/// Type B ch1 RX status register 3 (`0x7c08f078`): took the TX word
+/// count (0x00ff0000 -> 4, fw75).
+pub const SCIF_REG_RX_STATUS3: u32 = 0x7c08_f078;
+/// Peer-power register bit 9 = otherOn (link peer powered; fw75 read
+/// 0x300 at 0x70013014).
+pub const SCIF_PEER_OTHERON_BIT: u32 = 9;
+
 /// The four gp hooks installed by `_scif_init_internal`:
 /// `(gp-relative offset, patched target address)`.
 pub const SCIF_INIT_HOOKS: [(u32, u32); 4] = [

@@ -1365,8 +1365,13 @@ reference-comparison table in `docs/roadmap.md`).
   `sh -n`. Rationale: the host HIF L2 dance is dead on MT6639, wm0 is
   the only proven path to the SCIF registers. proto gained
   `scif_build_tx_frame()` + the RX-side responder model (pool/intake/
-  wf_dispatch/staging/register mirror; 31 tests). Awaiting a fire
-  window.
+  wf_dispatch/staging/register mirror; 31 tests). **FIRED 2026-12-30:
+  all five legs completed, 0 readback mismatches** — TX portal accepted
+  the frame (word counter `0x7c08f058`: 0→4), firmware CRC16 matched
+  the host (`0x28ea`), wake RMW worked, queue init verified, otherOn
+  set; `0x7c08f000` decoded as four coupled SCIF channels (stride 0x40,
+  types A/B; protocol.md §8.10). The WM-side SCIF hardware path is
+  proven without any patch code running.
 
 - **fw74 (2026-12-30, FIRED + decoded): SCIF RX parser dump (wm0 v69)
   and the RX-side decode.** Fired after fixing the image pipeline (raw
