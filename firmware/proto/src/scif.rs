@@ -441,6 +441,24 @@ pub const SCIF_REG_RX_STATUS3: u32 = 0x7c08_f078;
 /// 0x300 at 0x70013014).
 pub const SCIF_PEER_OTHERON_BIT: u32 = 9;
 
+/// The patch's global-pointer base = vendor RAM region-1 base
+/// (docs/protocol.md §8.14): derived from the fw57 ULM2 dump — the
+/// stock FIFO-writer hook value 0x00813c6a at ULM2 0x02200504 plus the
+/// slot offset 0x122fc. wm0 must set gp here before calling patch code.
+pub const SCIF_GP_BASE: u32 = 0x0221_2800;
+/// Absolute address of the FIFO-writer hook slot (gp-0x122fc).
+pub const SCIF_SLOT_FIFO_WRITER: u32 = SCIF_GP_BASE - 0x122fc;
+/// Absolute address of the logger hook slot (gp-0x121c0).
+pub const SCIF_SLOT_LOGGER: u32 = SCIF_GP_BASE - 0x121c0;
+/// Absolute address of the LISR-logger hook slot (gp-0x122e4).
+pub const SCIF_SLOT_LISR_LOGGER: u32 = SCIF_GP_BASE - 0x122e4;
+/// Absolute address of the API-3 handler slot (gp-0x12460).
+pub const SCIF_SLOT_API3: u32 = SCIF_GP_BASE - 0x12460;
+/// Absolute address of the API-2 handler slot (gp-0x12464).
+pub const SCIF_SLOT_API2: u32 = SCIF_GP_BASE - 0x12464;
+/// Stock ROM FIFO-writer default under wm0 (patch dormant).
+pub const SCIF_STOCK_FIFO_WRITER: u32 = 0x0081_3c6a;
+
 /// The four gp hooks installed by `_scif_init_internal`:
 /// `(gp-relative offset, patched target address)`.
 pub const SCIF_INIT_HOOKS: [(u32, u32); 4] = [

@@ -356,9 +356,13 @@ Hazard range `0x7c08f050-57` reads clean (`0x55`=`0x4441` constant
 tag); irqmsk RW; `f040` bit30 RO; nothing consumes TX without patch
 code running. **FW-1 reframe**: the ULM2 mixed table implies patch code
 is CALLED (shared address space), not woken — wm0 can call patch
-functions directly once the gp base convention is known. Next RE: the
-three live ULM2 handlers (`0x00901da4/0x00901280/0x00901f0e`) in the
-decrypted sec-0 dump for the gp setup/call convention.
+functions directly. **gp BASE SOLVED = `0x02212800`** (vendor RAM
+region-1 base) — derived offline from the fw57 ULM2 page-2 copy: the
+stock FIFO-writer hook (`0x00813c6a` @ window `0x096524` = ULM2
+`0x02200504`) + slot offset `0x122fc`; all hook slots cross-check
+(protocol.md §8.14). fw79/wm0 v74 stages the first patch call: set gp,
+`jalr` dispatcher `0xe0020a9e` api 0 → `_scif_init_internal`, read back
+slots for the sec-1 overwrite proof.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

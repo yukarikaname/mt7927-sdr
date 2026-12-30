@@ -831,3 +831,50 @@ RX hooks). Next RE target: the three live ULM2 IRQ handlers
 (`0x00901da4/0x00901280/0x00901f0e`, inside the decrypted sec-0 dump
 `research/mt6639_patch_mcu_dec.bin`) — they call into sec-1 and should
 reveal the gp setup/call convention.
+
+
+### 8.14 The gp base is SOLVED: gp = 0x02212800 (fw57 ULM2 dump cross-anchor)
+
+The fw57 fire (wm0 v58) copied three ULM2 pages into the window
+(header sources `0x02208000` / `0x0220f000` / `0x02200000`, 1024 words
+each; page 2 = ULM2 `0x02200000-0x02200fff` → window `0x096020+`).
+Window `0x096524` holds **`0x00813c6a` — the stock SCIF TX FIFO writer**
+(ROM `0x813c6a` is a function entry referencing `0x7c08f...` registers,
+confirmed by disassembly). The FIFO-writer hook slot is `gp-0x122fc`
+(§8.7), so:
+
+    gp = 0x02200504 + 0x122fc = 0x02212800
+
+**`0x02212800` is the vendor RAM image's region-1 base** (the region
+table in `tools/build_fw_image.py` / firmware-format: region 1 @
+`0x02212800`) — the patch's global-pointer base is the data-region
+base. Every known slot cross-checks against the fw57 page-2 copy:
+
+| Slot (gp offset) | Absolute | fw57 window | Value (stock, under wm0) |
+|:--|:--|:--|:--|
+| `gp-0x122fc` FIFO writer | `0x02200504` | `0x096524` | `0x00813c6a` ✓ |
+| `gp-0x122e0/e8/ec/f0/f4` SCIF thunks | `0x0220050c-0520` | `0x09652c-096548` | `0x813b66-b9e`, `0x813a7a/a8a`, `0x813bcc` — the SCIF ROM cluster |
+| `gp-0x122e4` LISR logger | `0x0220051c` | `0x09653c` | `0x00813a8a` |
+| `gp-0x121c0` logger | `0x02200640` | `0x096660` | `0x0081b672` |
+| `gp-0x12190` notify hook | `0x02200670` | `0x096690` | `0x0081d412` |
+| `gp-0x12460/0x12464` API3/API2 | `0x022003a0/039c` | `0x0963c0/0963bc` | `0x0080ceb0` / `0x0080ceb8` |
+| `gp-0x12578/c/d` RX hooks | `0x02200288/284/280` | `0x0962a8/2a4/2a0` | `0x0080bc5e/5c/5a` (consecutive stubs) |
+| `gp-0x1244c` sec-0 tail-call | `0x022003b4` | `0x0963d4` | `0x0080dcae` |
+
+The "49 patch-code pointers" in the ULM2 base structures
+(`0x02200000-0x02203fff`, fw52-58 addendum) ARE this hook-slot field —
+under vendor fw the patch init overwrites several with sec-1 addresses
+(e.g. `gp-0x122fc` → `0xe00200b0`); under wm0 they hold the ROM stock
+defaults, which is exactly what fw57 captured. The IRQ ctx strings also
+re-verified from the fw58 page dump: `0x0090e1c4` = "CONN OWNERSHIP
+ISR", `0x0090e020` = "...light handler".
+
+**Consequences for FW-1:** the patch code shares the WM core's address
+space and is invoked as plain functions (ULM2 mixed pointer table,
+ROM thunks tail-calling gp slots). wm0 can now call patch functions
+directly: set `gp = 0x02212800`, then `jalr` to the dispatcher
+(`0xe0020a9e`) or any sec-1 entry. The fw79 experiment (wm0 v74) does
+exactly that — call the dispatcher with api 0 (`_scif_init_internal`)
+and read back the hook slots: stock ROM values overwritten with
+`0xe00200b0/0xe00201a0/0xe0020182/0xe002015e` + queue state 1 would
+prove patch execution on the WM core.
