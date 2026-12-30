@@ -1354,6 +1354,17 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw95/fw96 (2026-12-31, FIRED): live RX baseline + loopback
+  verdict final (wm0 v90/v91).** fw95: the init chain re-triggers the
+  ICAP capture engine — its IQ-sample DMA swept the window and
+  clobbered the living block (race). fw96: 8x CR0=IDLE phase-boundary
+  hardening + header self-heal = fully clean run; queue = {state 1,
+  +0x20=2}; api2 hook = 0xe0022718 (RX-side init ran live);
+  staging/pool zeroed; the planted test message survives idle
+  (engine gated; its +12 word gets a pool-end pointer from the
+  init's async tail); own TX never loops back, peer 0x300 never
+  drains/answers (§8.26).
+
 - **fw94 (2026-12-31, FIRED): PhyAction control loop mapped (wm0
   v89).** `0xe0044000` = TxFlatness/PhyAction CAL strings (ANT/TSSI/
   D0-D3, LNA/PA/FEM, eFuse gain, LinkBudget DPC/RFGC, BK/RS);

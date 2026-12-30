@@ -1424,3 +1424,68 @@ budget — exactly the knobs an external RF capture chain needs.
 Next: the responder RX/response leg (fw95) can now carry PhyAction
 commands over SCIF; and the cal record offsets (0x78d0+...) suggest
 dumping the wider NVRAM/cal-result area they index.
+
+
+### 8.26 fw95/fw96 RESULT: the live RX-infrastructure baseline + the loopback verdict is final
+
+**fw95 (wm0 v90) — the race it lost.** The silent-init call chain
+RE-TRIGGERED the ICAP capture engine: its sample DMA (IQ u16 pairs
+~0x3fcx3fxx, mid-rail DC) swept the whole 0x00414000 window AND
+clobbered the living block (st[3..5] random, st[100]=0x10703875,
+st[107]=0xDE7927AA, HB frozen at garbage). st[96] froze at 211 while
+the sentinel st[95]=0xCAFE proves the init HAD returned — the single
+post-init CR0=IDLE write lost the race (fw89/90's identical sequence
+won it; the trigger is timing/state-dependent, not deterministic).
+
+**fw96 (wm0 v91) — hardened, fully clean.** CR0=IDLE re-written at
+8 phase boundaries (pre-init, post-sentinel, post-settle, 5 section
+starts) + a post-settle header self-heal. Result: st[96]=227, 480
+words, st[107]=0 mismatches, zero traps, HB ticking, double-read
+SAME — no sweep. Findings:
+
+1. **The RX-side init chain RUNS under the silent init**: the API-2
+   hook slot (gp-0x12464 = 0x0220039c) reads back **0xe0022718** —
+   `_scif_init_internal` sets 0xe00201a0, and only the RX-side init
+   `0xe00227fc` repoints it to the message-intake handler. Live
+   confirmation of the §8.6 decode.
+2. **Full live baseline** (first time): queue 0xe00264fc has exactly
+   TWO nonzero words in 64 — `+0x00 = 1` (state init) and `+0x20 = 2`
+   (byte field; tx_idx/rx_idx at +0x21/+0x22 = 0, seed +0x18 = 0,
+   timers/counters 0xe00264e4..f8 all 0). ctl_state = 2. Hooks:
+   api3 = 0xe0020182, FIFO-writer = 0xe00200b0, LISR = 0xe002015e
+   (all as predicted), notify = our planted ROM no-op 0x80eb6e
+   (NOT reset by the hw-init hooks this fire), logger = ROM 0x81b672,
+   notify ring base/idx = 0x0220baf4/0x23 (the fw57-era values —
+   the ring was reset by the init chain). Staging (0x110 B) and pool
+   entries 0-4: ALL ZERO (the RX-side init memsets the pool). The
+   init pointer slot 0xe0024038 still reads our planted 0xe0027368.
+   Registers: f048 = 0x10001000 ([23:16] = 0), f054 portal holds
+   0x28ea0000 (fw95's last frame — SCIF regs persist across fires),
+   f078 = 0x44000058 (the fw90-era cumulative byte count 0x58 —
+   fw95 died before its portal write, fw91-94 write nothing),
+   f070 = 0xff, f074 = 0x00ff0000, irqmsk = 0, peer = 0x300.
+3. **The planted test message SURVIVES idle** — engine gated (queue
+   state 1 ≠ 3, PUMP off): entry 0 keeps `0x00200001` (in_use=1,
+   size=0x20) and type=2 through settle + portal write + settle.
+   alloc/cur counters stay 0 (nothing was consumed or allocated).
+   BUT: the entry's `+12` word (the w12 marker field) was
+   overwritten with **0xe00279a8 = the pool END pointer** within
+   microseconds of the plant (between the write and the immediate
+   readback) — a pool-walk/link routine in the init's async tail ran.
+   The same collateral class hit the st page: st[95] = 0xe0027a55
+   and st[121] = window word [5] = **0xe0027958 = pool entry 19's
+   base** — all three are pool-region pointers, so the done-magic
+   detection must rely on st[96]=227 + st[100]=480 + st[107]=0
+   (which held), with the double-placed magic as best-effort.
+4. **Loopback verdict FINAL**: after the gentle portal write
+   (f058 +4 words — the 3-word-write quirk reproduced; f078 0x58 →
+   0x64 = +12 bytes), f070/f074 stay static, staging stays zero,
+   the portal reads back the last word (FIFO holds), the planted
+   entry is untouched, and the peer (0x300 otherOn) shows zero
+   activity across both settles. **Own TX never loops back; the peer
+   neither drains nor answers.** The RX/response leg needs an
+   external peer OR a direct intake call (fw97: call the API-2
+   handler with a0 = &entry0 — the live slot now holds 0xe0022718,
+   and the fw7x-era dump's first word at that address (0x69379240)
+   suggests re-dumping 0xe0022700-0xe0022740 live first, since the
+   region may differ post-init).

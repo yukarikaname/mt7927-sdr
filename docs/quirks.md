@@ -33,6 +33,18 @@
 
 ## Firmware image hazards
 
+- **The silent-init call re-triggers the ICAP capture engine — its
+  DMA can sweep the log window AND the living block (fw95).** The
+  race is not deterministic (fw89/90 won it with one post-init
+  CR0=IDLE; fw95 lost). Hardening that won (fw96): CR0=IDLE at 8
+  phase boundaries + a post-settle header self-heal. The DMA's
+  signature is IQ u16 pairs ~0x3fcx3fxx across the window.
+- **The init's async tail writes pool-region pointers as collateral
+  (fw96).** Observed: st[95] = 0xe0027a55, st[121] = window word [5]
+  = 0xe0027958 (pool entry 19 base), and a planted pool entry's +12
+  word = 0xe00279a8 (pool end) within microseconds. Done detection
+  must fall back to st[96]+st[100]+st[107] when the magic slots are
+  collateral-hit.
 - **Block replacements in main.rs must cut at UNIQUE anchors — a
   duplicate anchor leaves a silent leftover tail (fw91).** The v85→v86
   cut matched an earlier duplicate `stw(96, 187);`, so fw90's final-

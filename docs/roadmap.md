@@ -426,9 +426,16 @@ table (ROM + sec-0 + **wm0's own entry 0x0091c000**) sits at
 gain, link budget DPC/RFGC, eFuse, BK/RS), `0xe004b000` = 10-handler
 PhyAction dispatch table (handlers increment the 0xe0054f9c command
 counter and branch on `prPhyCalCmd->ucCmd`) + u16 cal-record streams
-(§8.25). Next: the responder RX/response leg (fw95) carrying
-PhyAction commands, and the wider NVRAM/cal-result area the record
-offsets index.
+(§8.25). Next: the responder RX/response leg and the wider
+NVRAM/cal-result area the record offsets index. **fw95/fw96 FIRED
+(2026-12-31): the live RX baseline captured** — fw95 lost the
+init-triggered capture-DMA race (window swept, living block
+clobbered); fw96's 8x CR0=IDLE hardening + header self-heal won:
+queue = {state 1, +0x20=2}, api2 hook = 0xe0022718 (RX-side init
+RAN), staging/pool zeroed, planted message survives idle (engine
+gated), loopback verdict FINAL (peer 0x300 never drains/answers,
+own TX never loops back) (§8.26). Next: fw97 = direct intake call
+(a0 = &entry0) after a live re-dump of 0xe0022700-0xe0022740.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`
