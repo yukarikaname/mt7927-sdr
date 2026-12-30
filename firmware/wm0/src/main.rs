@@ -562,7 +562,16 @@
 //! executed after the block and clobbered st[96]/st[100]/st[121]
 //! back to fw90's values plus 9 words of page 3. Removed in v87.
 //! v87 (fw92): the same dump, leftover removed, fresh magic
-//! 0xDE794300 / gen marker 0x00580087 (st[6] gen 0x20000055).
+//! 0xDE794300 / gen marker 0x00580087. Fired 2026-12-30: fully
+//! clean — the patch area decoded as the MT6639 PHY calibration
+//! subsystem (§8.23).
+//! v88 (fw93): the ULM2 calibration-context dump. The CAL module's
+//! "config table" (0xe0043c18) holds 4 byte-pointers 0x02210271-74
+//! (consecutive ULM2 bytes) + the status byte at 0xe0054f70; v88
+//! dumps ULM2 0x02210000-0x022105ff (6 x 256-word pages, readback-
+//! verified) to map the context handles and the allocator-head area
+//! (head 0x02210510). NO init call (read-only, no side effects).
+//! Magic 0xDE794400, gen marker 0x00590088, 1544 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -871,6 +880,11 @@ const MB: u32 = 0x0040_83c0;
 ///          count; done magic in st[121] AND window word [5]; log at
 ///          0x00414000, 3080 words. v87 (fw92) reuses the same
 ///          phases; done magic 0xDE794300.
+/// v88 (fw93) reuses: st[96] = 193 start / 194..199 pages / 200
+///          done; st[101] = page index (0..5), st[100] = word index,
+///          st[107] = mismatch count; done magic 0xDE794400 in
+///          st[121] AND window word [5]; log at 0x00414000, 1544
+///          words.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1475,7 +1489,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0055); // generation v64 (fw92)
+    stw(6, 0x2000_0056); // generation v65 (fw93)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1805,48 +1819,44 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw91 (v86): the read-only config/status page dump. fw90
-    // identified the ULM2-registered MCU functions as PHY/DFE
-    // accessors touching three new regions: the 5-entry config table
-    // at 0xe0043c18 (+ the log format string at 0xe0043a38), the
-    // status block at 0xe0055xxx / 0xe0054xxx (bytes +0x29, +0x2b,
-    // -0x65, -0x90; flag write at 0xe0054b6e) and the DFE/PHY poke
-    // at 0x830ad400 (needs the HIF path — not this fire). v86 dumps
-    // the two SRAM pages readback-verified: 0xe0043000, 0xe0054000,
-    // 0xe0055000 (3 x 1024 + 8 header = 3080, the proven cap). NO
-    // init call: no patch code runs, so no collateral writers exist.
-    // Done magic double-placed (st[121] + window word [5]) per the
-    // fw90 collateral rule. Per-page progress tags localize a bus
-    // fault (st[101] = page, st[100] = word).
-    // Layout: 3080 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794200, gen 0x00570086): [0..8) header; [8..1032) page
-    // 0xe0043000; [1032..2056) page 0xe0054000; [2056..3080) page
-    // 0xe0055000. Word [5] = second done magic (written last).
+    // --- fw93 (v88): the ULM2 calibration-context dump. The CAL
+    // module's reader (0xe002904c, ULM2-registered) indexes a table
+    // at 0xe0043c18 whose entries 0-3 are consecutive ULM2 byte
+    // pointers 0x02210271-74 and entry 4 is the status byte at
+    // 0xe0054f70. v88 dumps ULM2 0x02210000-0x022105ff (6 x 256-word
+    // pages, readback-verified) to map the four context bytes and
+    // their structure, plus the command-buffer allocator head area
+    // (head 0x02210510 per the fw52-58 survey). NO init call: no
+    // patch code runs, no side effects.
+    // Layout: 1544 words at 0x00414000 (host 0x094000, magic
+    // 0xDE794400, gen 0x00590088): [0..8) header; [8..264) page
+    // 0x02210000; [264..520) 0x02210100; [520..776) 0x02210200;
+    // [776..1032) 0x02210300; [1032..1288) 0x02210400; [1288..1544)
+    // 0x02210500. Word [5] = second done magic (written last).
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 188);
+    stw(96, 193);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4300); // experiment magic
-    wr(dst.add(1), 0x0058_0087); // gen marker (v87/fw92)
-    wr(dst.add(2), 0xe004_3000); // page 1 base (config table)
-    wr(dst.add(3), 0xe005_4000); // page 2 base (status low)
-    wr(dst.add(4), 0xe005_5000); // page 3 base (status high)
+    wr(dst, 0xDE79_4400); // experiment magic
+    wr(dst.add(1), 0x0059_0088); // gen marker (v88/fw93)
+    wr(dst.add(2), 0x0221_0000); // first page base
+    wr(dst.add(3), 6); // page count
+    wr(dst.add(4), 256); // words per page
     wr(dst.add(5), 0); // second done magic (written last)
-    wr(dst.add(6), 3080);
+    wr(dst.add(6), 1544);
     wr(dst.add(7), 0);
 
-    // safety: disarm the capture engine (no init call runs, but keep
-    // the window DMA-free)
+    // safety: disarm the capture engine
     wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
 
     stw(107, 0);
-    let pages = [0xe004_3000u32, 0xe005_4000, 0xe005_5000];
     let mut mism = 0u32;
-    for (pi, &src) in pages.iter().enumerate() {
-        stw(101, pi as u32);
-        let base = dst.add(8 + pi * 1024);
-        for j in 0..1024u32 {
+    for pi in 0..6u32 {
+        stw(101, pi);
+        let src = 0x0221_0000 + pi * 256;
+        let base = dst.add(8 + pi as usize * 256);
+        for j in 0..256u32 {
             stw(100, j);
             let v = ((src + j * 4) as *const u32).read_volatile();
             wr(base.add(j as usize), v);
@@ -1854,15 +1864,15 @@ pub unsafe extern "C" fn _start() -> ! {
                 mism += 1;
             }
         }
-        stw(96, 189 + pi as u32);
+        stw(96, 194 + pi);
         stw(107, mism);
     }
 
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4300);
-    stw(121, 0xDE79_4300);
-    stw(100, 3080);
-    stw(96, 192);
+    wr(dst.add(5), 0xDE79_4400);
+    stw(121, 0xDE79_4400);
+    stw(100, 1544);
+    stw(96, 200);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1880,7 +1890,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0055);
+        stw(6, 0x2000_0056);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
