@@ -459,17 +459,21 @@
 //! v73 (fw78): trust-the-MCU probe. Fired 2026-12-30: hazard range
 //! read-safe (0x55=0x4441 const), irqmsk RW, f040 bit30 RO, nothing
 //! consumes TX without patch code running.
-//! v74 (fw79): THE FIRST DIRECT PATCH CALL. gp base solved offline
-//! (protocol.md §8.14): 0x02212800 = vendor RAM region-1 base (the
-//! fw57 ULM2 page-2 anchor: stock FIFO-writer hook 0x00813c6a at
-//! ULM2 0x02200504 = gp-0x122fc). v74 reads the hook slots (stock ROM
-//! defaults), sets gp, saves ra/gp/s0-s11, and calls the feature
-//! dispatcher 0xe0020a9e with api 0 (_scif_init_internal). Success =
-//! slots overwritten with 0xe00200b0/0xe002015e/0xe0020182/0xe00201a0
-//! and queue state 1. If the patch code traps or hangs, st[96] freezes
-//! at 107 (wm0 dies; the fire restores cleanly — that outcome also
-//! proves the patch region is not WM-core-executable). Log = 32 words,
-//! magic 0xDE793600, gen marker 0x004b0074.
+//! v74 (fw79): THE FIRST DIRECT PATCH CALL — succeeded: gp = 0x02212800
+//! confirmed live, three hook slots overwritten with the predicted sec-1
+//! addresses, API2 = RX intake 0xe0022718. Side effects: queue/logger
+//! corrupted and wm0 trapped in the heartbeat's CR9 re-read (the patch
+//! init gates the 0x8002 ICAP space; mcause 5 at the CR9 load, HB
+//! frozen — an infinite trap-retry loop).
+//! v75 (fw80): hardened patch call. (1) The heartbeat no longer re-reads
+//! CR9/CR0 (the killer). (2) Pre-zero the gp timer slots the RX-init
+//! hook installer reads (gp-0xa574/78/7c = 0x02208284/88/8c). (3) Mask
+//! mie + mstatus.MIE around the call and re-mask after. (4) Run the call
+//! on an extended stack (top 0x0091fd08, the 9 KiB unused tail of
+//! region 0 above .stack) so deep patch frames cannot smash wm0.
+//! (5) Rich post-call readback (slots, queue fields, timer words,
+//! counters, rxbuf, logger) + a delayed re-read to watch evolution.
+//! Magic 0xDE793700, gen marker 0x004c0075, 48 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -718,6 +722,11 @@ const MB: u32 = 0x0040_83c0;
 ///          code) / 108 slots-after read / 109 done, st[121] = done
 ///          magic 0xDE793600; the log lands at 0x00414000 (host
 ///          0x094000, 32 words).
+/// v75 (fw80) reuses: st[96] = 110 start / 111 before-reads / 112
+///          calling (frozen = trap in patch code) / 113 after-reads /
+///          114 delayed re-reads / 115 done, st[121] = done magic
+///          0xDE793700; the log lands at 0x00414000 (host 0x094000,
+///          48 words).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1280,7 +1289,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0048); // generation v51 (fw79)
+    stw(6, 0x2000_0049); // generation v52 (fw80)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1604,29 +1613,34 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw79 (v74): the first direct patch call. gp base solved
-    // offline (protocol.md §8.14): 0x02212800. Read the hook slots
-    // (absolute: FIFO writer 0x02200504, LISR 0x0220051c, API3
-    // 0x022003a0, API2 0x0220039c, logger 0x02200640 — all holding
-    // the ROM stock defaults under wm0 per fw57), then set gp, save
-    // ra/gp/s0-s11 on the stack, and call the feature dispatcher
-    // 0xe0020a9e with api 0 (_scif_init_internal, §8.7/§8.12).
-    // Success = slots overwritten with 0xe00200b0 (FIFO writer),
-    // 0xe002015e (LISR), 0xe0020182 (API3), 0xe00201a0 (API2) and
-    // queue state 0xe00264fc = 1. A trap/hang inside the patch code
-    // freezes st[96] at 107 (wm0 dies; the fire restores cleanly).
-    // Log: 32 words at 0x00414000 (host 0x094000, magic 0xDE793600,
-    // gen 0x004b0074): [0..8) header; [8..12) slots before (FIFO,
-    // LISR, API3, API2); [16..20) slots after; [24] queue before;
-    // [25] queue after; [26] logger before; [27] logger after; [28]
-    // done magic; [29..32) zeros.
+    // --- fw80 (v75): the hardened patch call. fw79 proved the patch
+    // executes on the WM core (gp = 0x02212800, three slots overwritten
+    // as predicted) but left side effects: queue/logger corrupted and
+    // wm0 trapped in the heartbeat's CR9 re-read (now removed). v75:
+    //   (1) pre-zero the gp timer slots the RX-init hook installer
+    //       reads (gp-0xa574/78/7c = 0x02208284/88/8c — timer handles,
+    //       zero = disarmed);
+    //   (2) mask mie + mstatus.MIE around the call and re-mask after
+    //       (the patch may enable device IRQs);
+    //   (3) run the call on the extended stack (top 0x0091fd08 = the
+    //       unused 9 KiB tail of region 0 above .stack) so deep patch
+    //       frames cannot smash wm0's own image;
+    //   (4) rich post-call readback + a delayed re-read (evolution).
+    // Log: 48 words at 0x00414000 (host 0x094000, magic 0xDE793700,
+    // gen 0x004c0075): [0..8) header; [8..12) slots before (FIFO,
+    // LISR, API3, API2); [12..16) queue before (+0/+0x18/+0x20/+0x270);
+    // [16..20) timer words before (0xe00264e4/e8/ec/f0); [20..24)
+    // logger/rxbuf/f058/0 before; [24..28) slots after; [28..32) queue
+    // after; [32..36) timers after; [36..40) f4/f8/rxbuf/f058 after;
+    // [40] logger after; [41] 0; [42] queue delayed re-read; [43] rxbuf
+    // delayed; [44] f058 delayed; [45] done magic; [46..48) zeros.
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 105);
+    stw(96, 110);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3600); // experiment magic
-    wr(dst.add(1), 0x004b_0074); // gen marker (v74/fw79)
+    wr(dst, 0xDE79_3700); // experiment magic
+    wr(dst.add(1), 0x004c_0075); // gen marker (v75/fw80)
     wr(dst.add(2), 0x0221_2800); // gp base (region-1 base)
     wr(dst.add(3), 0xe002_0a9e); // feature dispatcher
     wr(dst.add(4), 0);
@@ -1634,20 +1648,43 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(6), 0);
     wr(dst.add(7), 0);
 
-    // slots before the call
-    stw(96, 106);
     let slots = [0x0220_0504u32, 0x0220_051c, 0x0220_03a0, 0x0220_039c];
+    let qfields = [0xe002_64fcu32, 0xe002_6514, 0xe002_651c, 0xe002_676c];
+    let timers = [0xe002_64e4u32, 0xe002_64e8, 0xe002_64ec, 0xe002_64f0];
+
+    // before-reads
+    stw(96, 111);
     for (i, &a) in slots.iter().enumerate() {
         wr(dst.add(8 + i), (a as *const u32).read_volatile());
     }
-    wr(dst.add(24), (0xe002_64fc as *const u32).read_volatile());
-    wr(dst.add(26), (0x0220_0640 as *const u32).read_volatile());
+    for (i, &a) in qfields.iter().enumerate() {
+        wr(dst.add(12 + i), (a as *const u32).read_volatile());
+    }
+    for (i, &a) in timers.iter().enumerate() {
+        wr(dst.add(16 + i), (a as *const u32).read_volatile());
+    }
+    wr(dst.add(20), (0x0220_0640 as *const u32).read_volatile()); // logger
+    wr(dst.add(21), (0xe002_6774 as *const u32).read_volatile()); // rxbuf
+    wr(dst.add(22), (0x7c08_f058 as *const u32).read_volatile()); // tx cnt
+    wr(dst.add(23), 0);
 
-    // the call: gp = 0x02212800, a0 = a1 = 0 (api 0), dispatcher
-    // 0xe0020a9e; ra/gp/s0-s11 saved and restored around it.
-    stw(96, 107);
+    // pre-zero the gp timer slots the RX-init hook installer reads
+    wr(0x0220_8284 as *mut u32, 0);
+    wr(0x0220_8288 as *mut u32, 0);
+    wr(0x0220_828c as *mut u32, 0);
+
+    // mask IRQs, switch to the extended stack, set gp, call the
+    // dispatcher (api 0 = _scif_init_internal); save/restore around it;
+    // re-mask after; restore sp.
+    stw(96, 112);
     unsafe {
         core::arch::asm!(
+            "csrw mie, zero",
+            "csrrci t1, 0x300, 8",
+            "lui t0, 0x91e",
+            "addi t0, t0, -0x2f8",
+            "sw sp, 56(t0)",
+            "mv sp, t0",
             "addi sp, sp, -64",
             "sw ra, 0(sp)",
             "sw gp, 4(sp)",
@@ -1685,27 +1722,50 @@ pub unsafe extern "C" fn _start() -> ! {
             "lw s9, 44(sp)",
             "lw s10, 48(sp)",
             "lw s11, 52(sp)",
-            "addi sp, sp, 64",
+            "csrw mie, zero",
+            "csrrci t1, 0x300, 8",
+            "lui t0, 0x91e",
+            "addi t0, t0, -0x2f8",
+            "lw sp, 56(t0)",
             out("t0") _,
+            out("t1") _,
             out("a0") _,
             out("a1") _,
         );
     }
 
-    // slots after the call
-    stw(96, 108);
+    // after-reads
+    stw(96, 113);
     for (i, &a) in slots.iter().enumerate() {
-        wr(dst.add(16 + i), (a as *const u32).read_volatile());
+        wr(dst.add(24 + i), (a as *const u32).read_volatile());
     }
-    wr(dst.add(25), (0xe002_64fc as *const u32).read_volatile());
-    wr(dst.add(27), (0x0220_0640 as *const u32).read_volatile());
-    wr(dst.add(28), 0xDE79_3600); // done magic
-    wr(dst.add(29), 0);
-    wr(dst.add(30), 0);
-    wr(dst.add(31), 0);
-    stw(121, 0xDE79_3600);
-    stw(100, 32);
-    stw(96, 109);
+    for (i, &a) in qfields.iter().enumerate() {
+        wr(dst.add(28 + i), (a as *const u32).read_volatile());
+    }
+    for (i, &a) in timers.iter().enumerate() {
+        wr(dst.add(32 + i), (a as *const u32).read_volatile());
+    }
+    wr(dst.add(36), (0xe002_64f4 as *const u32).read_volatile());
+    wr(dst.add(37), (0xe002_64f8 as *const u32).read_volatile());
+    wr(dst.add(38), (0xe002_6774 as *const u32).read_volatile());
+    wr(dst.add(39), (0x7c08_f058 as *const u32).read_volatile());
+    wr(dst.add(40), (0x0220_0640 as *const u32).read_volatile());
+    wr(dst.add(41), 0);
+
+    // delayed re-reads (evolution watch)
+    stw(96, 114);
+    for _ in 0..(1 << 22) {
+        core::hint::spin_loop();
+    }
+    wr(dst.add(42), (0xe002_64fc as *const u32).read_volatile());
+    wr(dst.add(43), (0xe002_6774 as *const u32).read_volatile());
+    wr(dst.add(44), (0x7c08_f058 as *const u32).read_volatile());
+    wr(dst.add(45), 0xDE79_3700); // done magic
+    wr(dst.add(46), 0);
+    wr(dst.add(47), 0);
+    stw(121, 0xDE79_3700);
+    stw(100, 48);
+    stw(96, 115);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1723,10 +1783,12 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0048);
+        stw(6, 0x2000_0049);
         stw(7, HB);
-        stw(10, ICAP_CR9.read_volatile());
-        stw(11, ICAP_CR0.read_volatile());
+        // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
+        // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
+        // pass trapped wm0 in an infinite fault-retry loop (mcause 5 at
+        // the CR9 load, HB frozen at 1). st[10]/st[11] stay one-shot.
         stw(12, 0xDE79_27AA);
         stw(13, mac_rd);
         stw(14, s0);
