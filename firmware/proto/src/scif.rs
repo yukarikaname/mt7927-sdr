@@ -377,8 +377,10 @@ pub const SCIF_GP_FIFO_WRITER_OFF: u32 = 0x122fc;
 pub const SCIF_GP_LISR_LOGGER_OFF: u32 = 0x122e4;
 /// Feature API 3 handler target after init (`0xe0020182`).
 pub const SCIF_API3_HANDLER_ADDR: u32 = 0xe002_0182;
-/// Feature API 2 handler target after init (`0xe00201a0`).
-pub const SCIF_API2_HANDLER_ADDR: u32 = 0xe002_01a0;
+/// Feature API 2 handler target after init. fw73's static decode
+/// predicted `0xe00201a0`, but fw79's live call shows the init
+/// installs the RX message-intake handler `0xe0022718` (§8.15).
+pub const SCIF_API2_HANDLER_ADDR: u32 = 0xe002_2718;
 /// Patch-owned FIFO writer target after init (`0xe00200b0`).
 pub const SCIF_FIFO_WRITER_ADDR: u32 = 0xe002_00b0;
 /// Patch-owned LISR logger target after init (`0xe002015e`).

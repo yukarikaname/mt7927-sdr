@@ -878,3 +878,46 @@ exactly that — call the dispatcher with api 0 (`_scif_init_internal`)
 and read back the hook slots: stock ROM values overwritten with
 `0xe00200b0/0xe00201a0/0xe0020182/0xe002015e` + queue state 1 would
 prove patch execution on the WM core.
+
+
+### 8.15 fw79 RESULT: the patch code EXECUTES on the WM core (gp = 0x02212800 confirmed live)
+
+Fired 2026-12-30 (wm0 v74, `st[96]=109`, clean vendor restore). wm0 set
+`gp = 0x02212800`, saved ra/gp/s0-s11, and called the feature dispatcher
+`0xe0020a9e` with api 0. Results:
+
+| Item | Before | After | Verdict |
+|:--|:--|:--|:--|
+| FIFO-writer slot `0x02200504` | `0x00813c6a` | **`0x00e00200b0`→`0xe00200b0`** | overwritten ✓ (prediction exact) |
+| LISR slot `0x0220051c` | `0x00813a8a` | **`0xe002015e`** | overwritten ✓ |
+| API3 slot `0x022003a0` | `0x0080ceb0` | **`0xe0020182`** | overwritten ✓ |
+| API2 slot `0x0220039c` | `0x0080ceb8` | **`0xe0022718`** | overwritten — but with the **RX message-intake handler** (§8.6), NOT fw73's predicted `0xe00201a0`; the init installs the RX-side API-2 target live |
+| Queue state `0xe00264fc` | 0 | `0x3fda3fd0` | **corrupted** (expected 1) |
+| Logger slot `0x02200640` | `0x0081b672` | `0x3fd23fca` | **corrupted** (init should not touch it) |
+| `st[121]` / `st[7]` HB | — | `0xe0027958` / 1 | **wm0 died right after the call** (HB frozen at 1; the garbage words smell like trap diagnostics / frame data) |
+
+The BEFORE values matching the fw57 stock predictions at the derived
+absolute addresses is the live confirmation of **gp = 0x02212800**.
+Three of four hook slots overwritten with exactly the predicted sec-1
+addresses proves:
+
+1. Patch sec-1 code is **executable by the WM core** (shared address
+   space, plain function calls — no separate-core mystery).
+2. `_scif_init_internal` ran to at least the hook-install stage.
+3. The API-2 slot lands on the RX intake handler — the RX-side init
+   (§8.6) is chained into (or merged with) the feature init.
+
+**Side effects to harden before chaining further calls (fw80 plan):**
+the queue state, logger slot, and wm0's own living block were corrupted
+by values resembling frame data / diagnostics (`0x3fxx3fxx`,
+`0xe0027958`), and wm0 trapped immediately after the call returned.
+Candidate causes, in order: (a) the patch code enabled an SCIF/timer
+IRQ that fired the moment wm0 resumed (no handler → trap); (b) the
+patch code's stack frames overflowed wm0's stack region into the
+window/living-block area (`0x0041401c`/`0x00417924`/`0x0041775c` are
+all within ~15 KiB of each other); (c) the RX-init hook installer read
+uninitialized gp slots (`gp-0xa574/78/7c` timer handles) under wm0 and
+wrote garbage onward. fw80 should: run the call on a **dedicated large
+stack** (far from 0x0041xxxx), **mask/disable IRQs around the call**,
+pre-zero the gp slots the installer reads, and re-check whether queue
+state 1 then sticks and wm0 survives (HB increments).

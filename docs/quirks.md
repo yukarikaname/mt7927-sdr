@@ -33,6 +33,16 @@
 
 ## Firmware image hazards
 
+- **Calling patch code from wm0 WORKS — and has side effects (fw79,
+  2026-12-30).** Setting gp = 0x02212800 and calling the dispatcher
+  `0xe0020a9e` (api 0) overwrote three hook slots with the predicted
+  sec-1 addresses (FIFO writer `0xe00200b0`, LISR `0xe002015e`, API3
+  `0xe0020182`) plus the API2 slot with the RX intake `0xe0022718` —
+  the patch executes on the WM core. BUT the queue state, logger slot
+  and wm0's living block were corrupted with frame-data-like values
+  and wm0 trapped right after the call (HB frozen at 1). Harden before
+  chaining: dedicated far-away stack, IRQs masked around the call,
+  pre-zero the gp timer slots the RX-init installer reads.
 - **SCIF register state persists across fires (fw76, 2026-12-30).** The
   chip is not power-cycled across rmmod/modprobe/diskless cycles: fw75's
   wake writes (`0x7c08f014/044=0x0000ff3f`) and status reactions

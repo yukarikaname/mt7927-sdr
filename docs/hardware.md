@@ -477,5 +477,9 @@ TX leg = the usual 4 (word counter 0→4, byte counter 36→52). The
 `0x7c08f050-57` hazard range reads clean (`0x55` = `0x4441` hard
 constant = the `0x64` tag); irqmsk is RW; `0x7c08f040` bit30 is RO.
 Nothing consumes TX without patch code running — FW-1's path is
-calling patch functions directly (gp-base question open; next RE: the
-three live ULM2 handlers in the sec-0 dump).
+calling patch functions directly. **gp base SOLVED = `0x02212800`**
+(§8.14, from the fw57 ULM2 anchor) and **fw79 PROVED patch execution on
+the WM core** (three hook slots overwritten with the predicted sec-1
+addresses; API2 → RX intake `0xe0022718`), with side effects (queue/
+logger/living-block corruption, wm0 trapped right after) — fw80 hardens
+the call context (§8.15).

@@ -360,9 +360,14 @@ functions directly. **gp BASE SOLVED = `0x02212800`** (vendor RAM
 region-1 base) — derived offline from the fw57 ULM2 page-2 copy: the
 stock FIFO-writer hook (`0x00813c6a` @ window `0x096524` = ULM2
 `0x02200504`) + slot offset `0x122fc`; all hook slots cross-check
-(protocol.md §8.14). fw79/wm0 v74 stages the first patch call: set gp,
-`jalr` dispatcher `0xe0020a9e` api 0 → `_scif_init_internal`, read back
-slots for the sec-1 overwrite proof.
+(protocol.md §8.14). **fw79 FIRED (2026-12-30): THE PATCH CODE EXECUTES ON THE WM
+CORE.** gp = `0x02212800` confirmed live (before-values matched the fw57
+stock predictions at the derived absolute addresses); the dispatcher
+call overwrote FIFO-writer/LISR/API3 slots with the predicted sec-1
+addresses and API2 with the RX intake `0xe0022718`. Side effects (queue/
+logger/living-block corruption, wm0 trapped after) → fw80 hardens the
+call context: dedicated far stack, IRQs masked, gp timer slots
+pre-zeroed (protocol.md §8.15).
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

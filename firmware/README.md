@@ -1354,6 +1354,16 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw79 (2026-12-30, FIRED): THE FIRST DIRECT PATCH CALL (wm0
+  v74).** gp = `0x02212800` (solved offline from the fw57 ULM2 anchor,
+  §8.14) confirmed live: before-values matched the stock ROM
+  predictions exactly; calling dispatcher `0xe0020a9e` api 0 overwrote
+  the FIFO-writer/LISR/API3 hook slots with the predicted sec-1
+  addresses (`0xe00200b0/0xe002015e/0xe0020182`) and API2 with the RX
+  intake `0xe0022718`. **Patch code executes on the WM core.** Side
+  effects (queue/logger/living-block corruption, wm0 trapped after the
+  call) → fw80 will harden the call context (§8.15).
+
 - **fw78 (2026-12-30, FIRED): trust-the-MCU probe (wm0 v73).** Five
   legs, 0 mismatches: init/irqmsk/bit30 = 0 diffs; TX = word counter
   0→4 + byte counter 36→52. Hazard range `0x7c08f050-57` read-safe
