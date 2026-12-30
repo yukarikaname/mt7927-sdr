@@ -565,13 +565,18 @@
 //! 0xDE794300 / gen marker 0x00580087. Fired 2026-12-30: fully
 //! clean — the patch area decoded as the MT6639 PHY calibration
 //! subsystem (§8.23).
-//! v88 (fw93): the ULM2 calibration-context dump. The CAL module's
-//! "config table" (0xe0043c18) holds 4 byte-pointers 0x02210271-74
-//! (consecutive ULM2 bytes) + the status byte at 0xe0054f70; v88
-//! dumps ULM2 0x02210000-0x022105ff (6 x 256-word pages, readback-
-//! verified) to map the context handles and the allocator-head area
-//! (head 0x02210510). NO init call (read-only, no side effects).
-//! Magic 0xDE794400, gen marker 0x00590088, 1544 words.
+//! v88 (fw93): the ULM2 calibration-context dump. Fired 2026-12-30:
+//! clean; the four CAL status bytes read {0,1,0,1}, the callback
+//! registry (ROM + sec-0 + wm0's own entry) sits at 0x02210240/
+//! 0x02210500-50 (§8.24).
+//! v89 (fw94): the CAL DATA pages. The CAL code on 0xe0043000
+//! references 0xe0044xxx/0xe0045xxx ~30x (cal tables + live cal
+//! state) and the registered reader 0xe0029000 indexes the table at
+//! 0xe0043c18 through them; 0xe00290ac reads 0xe004b0bc. v89 dumps
+//! 0xe0044000 + 0xe0045000 (readback-verified) + 0xe004b000 LAST
+//! (readability unproven — a fault there freezes st[96]=203 after the
+//! two known pages dumped). NO init call. Magic 0xDE794500, gen
+//! marker 0x005a0089, 3080 words (the proven cap).
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -882,9 +887,13 @@ const MB: u32 = 0x0040_83c0;
 ///          phases; done magic 0xDE794300.
 /// v88 (fw93) reuses: st[96] = 193 start / 194..199 pages / 200
 ///          done; st[101] = page index (0..5), st[100] = word index,
-///          st[107] = mismatch count; done magic 0xDE794400 in
-///          st[121] AND window word [5]; log at 0x00414000, 1544
-///          words.
+///          st[107] = mismatch count; done magic in st[121] AND
+///          window word [5]; log at 0x00414000, 1544 words.
+/// v89 (fw94) reuses: st[96] = 201 start / 202 page 0xe0044000 /
+///          203 page 0xe0045000 / 204 page 0xe004b000 / 205 done;
+///          st[101] = page index, st[100] = word index, st[107] =
+///          mismatch count; done magic 0xDE794500 in st[121] AND
+///          window word [5]; log at 0x00414000, 3080 words.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1489,7 +1498,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0056); // generation v65 (fw93)
+    stw(6, 0x2000_0057); // generation v66 (fw94)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1819,32 +1828,31 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw93 (v88): the ULM2 calibration-context dump. The CAL
-    // module's reader (0xe002904c, ULM2-registered) indexes a table
-    // at 0xe0043c18 whose entries 0-3 are consecutive ULM2 byte
-    // pointers 0x02210271-74 and entry 4 is the status byte at
-    // 0xe0054f70. v88 dumps ULM2 0x02210000-0x022105ff (6 x 256-word
-    // pages, readback-verified) to map the four context bytes and
-    // their structure, plus the command-buffer allocator head area
-    // (head 0x02210510 per the fw52-58 survey). NO init call: no
-    // patch code runs, no side effects.
-    // Layout: 1544 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794400, gen 0x00590088): [0..8) header; [8..264) page
-    // 0x02210000; [264..520) 0x02210100; [520..776) 0x02210200;
-    // [776..1032) 0x02210300; [1032..1288) 0x02210400; [1288..1544)
-    // 0x02210500. Word [5] = second done magic (written last).
+    // --- fw94 (v89): the CAL DATA pages. The CAL code at 0xe0043000
+    // references 0xe0044xxx/0xe0045xxx ~30 times (cal tables + live
+    // cal state); the ULM2-registered reader 0xe0029000 indexes the
+    // 0xe0043c18 table (byte pointers 0x02210271-74 + status byte
+    // 0xe0054f70) and 0xe00290ac reads 0xe004b0bc. v89 dumps
+    // 0xe0044000 + 0xe0045000 readback-verified, then 0xe004b000
+    // LAST (readability unproven: a bus fault there freezes st[96]
+    // at 203 with both known pages intact). NO init call: no patch
+    // code runs, no side effects.
+    // Layout: 3080 words at 0x00414000 (host 0x094000, magic
+    // 0xDE794500, gen 0x005a0089): [0..8) header; [8..1032) page
+    // 0xe0044000; [1032..2056) page 0xe0045000; [2056..3080) page
+    // 0xe004b000. Word [5] = second done magic (written last).
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 193);
+    stw(96, 201);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4400); // experiment magic
-    wr(dst.add(1), 0x0059_0088); // gen marker (v88/fw93)
-    wr(dst.add(2), 0x0221_0000); // first page base
-    wr(dst.add(3), 6); // page count
-    wr(dst.add(4), 256); // words per page
+    wr(dst, 0xDE79_4500); // experiment magic
+    wr(dst.add(1), 0x005a_0089); // gen marker (v89/fw94)
+    wr(dst.add(2), 0xe004_4000); // first page base
+    wr(dst.add(3), 3); // page count
+    wr(dst.add(4), 1024); // words per page
     wr(dst.add(5), 0); // second done magic (written last)
-    wr(dst.add(6), 1544);
+    wr(dst.add(6), 3080);
     wr(dst.add(7), 0);
 
     // safety: disarm the capture engine
@@ -1852,11 +1860,12 @@ pub unsafe extern "C" fn _start() -> ! {
 
     stw(107, 0);
     let mut mism = 0u32;
-    for pi in 0..6u32 {
+    let page_bases = [0xe004_4000u32, 0xe004_5000, 0xe004_b000];
+    for pi in 0..3u32 {
         stw(101, pi);
-        let src = 0x0221_0000 + pi * 256;
-        let base = dst.add(8 + pi as usize * 256);
-        for j in 0..256u32 {
+        let src = page_bases[pi as usize];
+        let base = dst.add(8 + pi as usize * 1024);
+        for j in 0..1024u32 {
             stw(100, j);
             let v = ((src + j * 4) as *const u32).read_volatile();
             wr(base.add(j as usize), v);
@@ -1864,15 +1873,15 @@ pub unsafe extern "C" fn _start() -> ! {
                 mism += 1;
             }
         }
-        stw(96, 194 + pi);
+        stw(96, 202 + pi);
         stw(107, mism);
     }
 
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4400);
-    stw(121, 0xDE79_4400);
-    stw(100, 1544);
-    stw(96, 200);
+    wr(dst.add(5), 0xDE79_4500);
+    stw(121, 0xDE79_4500);
+    stw(100, 3080);
+    stw(96, 205);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1890,7 +1899,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0056);
+        stw(6, 0x2000_0057);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
