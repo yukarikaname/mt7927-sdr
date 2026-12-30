@@ -540,9 +540,19 @@
 //! portal writes all followed the wake RMW (0x14/044 |= 0xff00,
 //! 0x5c &= ~0x20) — the TX FIFO only responds when the block is
 //! awake.
-//! v84 (fw89): fw88 + the wake RMW before the portal write, reading
-//! the wake registers before/after (post-reset defaults now visible).
-//! Magic 0xDE794000, gen marker 0x00550084, 64 words.
+//! v84 (fw89): fw88 + the wake RMW before the portal write. Fired
+//! 2026-12-30: THE TX PRIMITIVE IS LIVE — f078 +12 bytes (0x40->0x4c,
+//! magic latch 0x44), f058 0->4 (counting quirk), clean dump, zero
+//! traps. Also: fw88's held writes flush-count across fire boundaries.
+//! v85 (fw90): RX-side observation + the registered-function pages.
+//! After a counted direct portal write, poll gently over ~4 s:
+//! 0x7c08f070/078/05c/058, the RX FIFO hazard range 0x7c08f050-0x57,
+//! the RX staging buffer 0xe0026774 and the queue state at three time
+//! points (loopback / peer activity hunt). Plus a readback-verified
+//! read-only dump of sec-1 pages 0xe0029000 and 0xe002a000 (holding
+//! the ULM2-registered MCU functions 0xe002902e/0xe002904c/
+//! 0xe002a140 — the type-B port peer identity). Magic 0xDE794100,
+//! gen marker 0x00560085, 2117 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -839,6 +849,11 @@ const MB: u32 = 0x0040_83c0;
 ///          176 wake RMW / 177 portal write / 178 post-reads /
 ///          179 delayed / 180 done; st[107] = verdict mirror;
 ///          st[121] = done magic 0xDE794000.
+/// v85 (fw90) reuses: st[96] = 181 start / 182 init / 183 pre-reads /
+///          184 page dump / 185 portal write / 186 RX observation /
+///          187 done; st[100] = page word index / observation tag,
+///          st[107] = page readback mismatch count; st[121] = done
+///          magic 0xDE794100; log at 0x00414000, 2117 words.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1443,7 +1458,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0052); // generation v61 (fw89)
+    stw(6, 0x2000_0053); // generation v62 (fw90)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1773,33 +1788,34 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw89 (v84): the direct portal write WITH the wake RMW.
-    // fw88 proved the dump path is clean but the SCIF block had been
-    // reset by fw87's hang-induced driver reloads, and the portal
-    // write was not counted without the wake setup. fw75/77/78's
-    // counted writes all followed: 0x7c08f014 |= 0xff00,
-    // 0x7c08f044 |= 0xff00, 0x7c08f05c &= ~0x20. v84 does exactly
-    // that between init and the write, reading the wake registers
-    // before/after (the post-reset defaults become visible for the
-    // first time). Verdicts: f058 +3 words, f078 low byte +12.
-    // Layout: 64 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794000, gen 0x00550084): [0..8) header; [8..16) pre r0 /
-    // [16..24) pre r1 (f058, f078, f048, f05c, wakeA 0x14, wakeB
-    // 0x44, qstate, rxbuf); [24..28) wake RMW readbacks (wakeA,
-    // wakeB, f05c, 0); [28..31) frame words; [32..40) post r0 /
-    // [40..48) post r1 (same 8); [48] verdict f058+3; [49] verdict
-    // f078+12; [50..60) delayed (f058, f078, f048, f05c, wakeA,
-    // wakeB, qstate, rxbuf, f070, ring); [60] done magic; [61..64) 0.
+    // --- fw90 (v85): RX-side observation + the registered-function
+    // pages. Sequence: silent init + disarm + wake RMW (keep the
+    // block enabled) -> pre-reads -> readback-verified dump of sec-1
+    // pages 0xe0029000 and 0xe002a000 (the ULM2 mixed table registers
+    // 0xe002902e/0xe002904c/0xe002a140 from these pages — identifying
+    // the type-B port peer/handlers) -> the counted 3-word portal
+    // write -> gentle RX observation at three time points (t0
+    // immediate, t1/t2 ~1 s apart): f070, f078, f05c, f058, the RX
+    // FIFO hazard range 0x7c08f050-0x57 (read-safe per fw78), the RX
+    // staging buffer and the queue state. Any movement vs the pre-
+    // read = loopback or peer activity.
+    // Layout: 2117 words at 0x00414000 (host 0x094000, magic
+    // 0xDE794100, gen 0x00560085): [0..8) header; [8..16) pre-reads
+    // (f058, f078, f048, f05c, f070, rxbuf, qstate, wakeA);
+    // [16..1040) page 0xe0029000; [1040..2064) page 0xe002a000;
+    // [2064..2106) observation 3 x 14 (f070, f078, f05c, f058,
+    // hazard 0x50..0x57, rxbuf, qstate); [2106] final q; [2107]
+    // final rxbuf; [2108] done magic; [2109..2117) 0.
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 173);
+    stw(96, 181);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4000); // experiment magic
-    wr(dst.add(1), 0x0055_0084); // gen marker (v84/fw89)
-    wr(dst.add(2), 0x0221_2800); // gp base
-    wr(dst.add(3), 0x7c08_f054); // TX FIFO portal
-    wr(dst.add(4), 0);
+    wr(dst, 0xDE79_4100); // experiment magic
+    wr(dst.add(1), 0x0056_0085); // gen marker (v85/fw90)
+    wr(dst.add(2), 0xe002_9000); // page 1 base
+    wr(dst.add(3), 0xe002_a000); // page 2 base
+    wr(dst.add(4), 2117);
     wr(dst.add(5), 0);
     wr(dst.add(6), 0);
     wr(dst.add(7), 0);
@@ -1809,7 +1825,7 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(0xe002_4038 as *mut u32, 0xe002_7368);
 
     // init call (fw79's returning context)
-    stw(96, 174);
+    stw(96, 182);
     unsafe {
         core::arch::asm!(
             "addi sp, sp, -64",
@@ -1858,123 +1874,105 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(95, 0xCAFE);
     // disarm the capture engine
     wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
-    for _ in 0..(1 << 18) {
-        core::hint::spin_loop();
-    }
-
-    // gentle pre-reads: 2 rounds x 8
-    //   f058 | f078 | f048 | f05c | wakeA 0x14 | wakeB 0x44 | q | rxbuf
-    let pre = [
-        0x7c08_f058u32,
-        0x7c08_f078,
-        0x7c08_f048,
-        0x7c08_f05c,
-        0x7c08_f014,
-        0x7c08_f044,
-        0xe002_64fc,
-        0xe002_6774,
-    ];
-    stw(96, 175);
-    for round in 0..2u32 {
-        for (i, &a) in pre.iter().enumerate() {
-            stw(100, round * 8 + i as u32);
-            let v = (a as *const u32).read_volatile();
-            wr(dst.add(8 + round as usize * 8 + i), v);
-            for _ in 0..(1 << 16) {
-                core::hint::spin_loop();
-            }
-        }
-    }
-
-    // the wake RMW (fw75 recipe) + readbacks
-    stw(96, 176);
+                                        // wake RMW (fw75 recipe — keeps the block enabled)
     let wa = (0x7c08_f014 as *const u32).read_volatile() | 0xff00;
     wr(0x7c08_f014 as *mut u32, wa);
     let wb = (0x7c08_f044 as *const u32).read_volatile() | 0xff00;
     wr(0x7c08_f044 as *mut u32, wb);
     let st = (0x7c08_f05c as *const u32).read_volatile() & !0x20u32;
     wr(0x7c08_f05c as *mut u32, st);
-    wr(dst.add(24), (0x7c08_f014 as *const u32).read_volatile());
-    wr(dst.add(25), (0x7c08_f044 as *const u32).read_volatile());
-    wr(dst.add(26), (0x7c08_f05c as *const u32).read_volatile());
-    wr(dst.add(27), 0);
-    for _ in 0..(1 << 16) {
+    for _ in 0..(1 << 18) {
         core::hint::spin_loop();
     }
 
-    // the direct portal write: 12-byte API-0 header, 3 words
-    stw(96, 177);
-    let frame = [0x0712_3444u32, 0, 0x28ea_0000];
-    for (i, &w) in frame.iter().enumerate() {
-        wr(0x7c08_f054 as *mut u32, w);
-        wr(dst.add(28 + i), w);
-    }
-    for _ in 0..(1 << 20) {
-        core::hint::spin_loop();
-    }
-
-    // post-reads: 2 rounds x 8
-    stw(96, 178);
-    let mut f058_post = 0u32;
-    let mut f078_post = 0u32;
-    for round in 0..2u32 {
-        for (i, &a) in pre.iter().enumerate() {
-            stw(100, 0x20 + round * 8 + i as u32);
-            let v = (a as *const u32).read_volatile();
-            wr(dst.add(32 + round as usize * 8 + i), v);
-            if round == 1 {
-                if i == 0 {
-                    f058_post = v;
-                }
-                if i == 1 {
-                    f078_post = v;
-                }
-            }
-            for _ in 0..(1 << 16) {
-                core::hint::spin_loop();
-            }
-        }
-    }
-
-    // verdicts (baselines from the pre-read dump words: r1 f058 = [21]...
-    // layout: pre r0 [8..16), r1 [16..24) -> r1 f058 = [16+0] = 16? No:
-    // the address order is f058 first, so r1 f058 = dst[16], r1 f078 =
-    // dst[17].
-    let f058_pre = unsafe { dst.add(16).read_volatile() };
-    let f078_pre = unsafe { dst.add(17).read_volatile() };
-    let v1 = ((f058_post.wrapping_sub(f058_pre)) & 0xff == 3) as u32;
-    let v2 = ((f078_post.wrapping_sub(f078_pre)) & 0xff == 12) as u32;
-    wr(dst.add(48), v1);
-    wr(dst.add(49), v2);
-    stw(107, v1 | (v2 << 1));
-
-    // delayed re-reads
-    stw(96, 179);
-    for _ in 0..(1 << 20) {
-        core::hint::spin_loop();
-    }
-    let delayed = [
+    // pre-reads
+    stw(96, 183);
+    let pre = [
         0x7c08_f058u32,
         0x7c08_f078,
         0x7c08_f048,
         0x7c08_f05c,
-        0x7c08_f014,
-        0x7c08_f044,
-        0xe002_64fc,
-        0xe002_6774,
         0x7c08_f070,
-        0x0220_855c,
+        0xe002_6774,
+        0xe002_64fc,
+        0x7c08_f014,
     ];
-    for (i, &a) in delayed.iter().enumerate() {
-        wr(dst.add(50 + i), (a as *const u32).read_volatile());
+    for (i, &a) in pre.iter().enumerate() {
+        wr(dst.add(8 + i), (a as *const u32).read_volatile());
     }
-    wr(dst.add(60), 0xDE79_4000); // done magic
-    for i in 61..64 {
+
+    // page dump (readback-verified)
+    stw(96, 184);
+    let pages = [0xe002_9000u32, 0xe002_a000];
+    let mut mism = 0u32;
+    for (pi, &src) in pages.iter().enumerate() {
+        let base = dst.add(16 + pi * 1024);
+        for j in 0..1024u32 {
+            let v = ((src + j * 4) as *const u32).read_volatile();
+            wr(base.add(j as usize), v);
+            if base.add(j as usize).read_volatile() != v {
+                mism += 1;
+            }
+            if j % 256 == 255 {
+                stw(100, pi as u32 * 1024 + j);
+                stw(107, mism);
+            }
+        }
+    }
+
+    // the counted portal write (fw89's frame)
+    stw(96, 185);
+    let frame = [0x0712_3444u32, 0, 0x28ea_0000];
+    for &w in &frame {
+        wr(0x7c08_f054 as *mut u32, w);
+    }
+    for _ in 0..(1 << 18) {
+        core::hint::spin_loop();
+    }
+
+    // RX observation: 3 time points x 14 words
+    stw(96, 186);
+    let obs = [
+        0x7c08_f070u32, // RX status A
+        0x7c08_f078,    // RX status 3 (byte counter family)
+        0x7c08_f05c,    // status
+        0x7c08_f058,    // TX word counter
+        0x7c08_f050,    // hazard range 0x50-0x6c (8 words, fw78-proven)
+        0x7c08_f054,
+        0x7c08_f058,
+        0x7c08_f05c,
+        0x7c08_f060,
+        0x7c08_f064,
+        0x7c08_f068,
+        0x7c08_f06c,
+        0xe002_6774, // RX staging buffer
+        0xe002_64fc, // queue state
+    ];
+    for t in 0..3u32 {
+        if t > 0 {
+            for _ in 0..(1 << 21) {
+                core::hint::spin_loop();
+            }
+        }
+        for (i, &a) in obs.iter().enumerate() {
+            stw(100, 0x60 + t * 16 + i as u32);
+            let v = (a as *const u32).read_volatile();
+            wr(dst.add(2064 + t as usize * 14 + i), v);
+        }
+    }
+
+    // final state + done
+    stw(96, 187);
+    wr(dst.add(2106), (0xe002_64fc as *const u32).read_volatile());
+    wr(dst.add(2107), (0xe002_6774 as *const u32).read_volatile());
+    wr(dst.add(2108), 0xDE79_4100); // done magic
+    for i in 2109..2117 {
         wr(dst.add(i), 0);
     }
-    stw(121, 0xDE79_4000);
-    stw(100, 64);
-    stw(96, 180);
+    stw(121, 0xDE79_4100);
+    stw(107, mism);
+    stw(100, 2117);
+    stw(96, 187);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1992,7 +1990,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0052);
+        stw(6, 0x2000_0053);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
