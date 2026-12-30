@@ -782,6 +782,34 @@
   the validation run). Region k=3+ clobbers the living block (fw14
   rule) — k=0/1/2 only.
 
+- **The ULM2 three-page footprint is boot-static (fw68, 2026-12-30).**
+  Two wm0 fires after consecutive vendor boots (same image, so wm0's
+  own writes cancel) dump 0x02200000 / 0x02210000 / 0x0226c000
+  readback-verified: **0/3072 words differ**. No handshake or counter
+  words live on those pages; the vendor's only live per-boot state is
+  the SW_DEF block (242/256 words flip in the fw33/34 bit-flip
+  family between boots; the mailbox and s8 blocks are bit-stable).
+
+- **Patch sec-1 (0xe0020000, 224 KiB) is wm0-readable and boot-stable
+  (fw68).** The 12-word probe (0xe0020000 / 0xe0028000 / 0xe0037ff0)
+  read clean, no bus hang, identical across two fires; the words
+  decode as compressed-instruction pairs — sec-1 is live code, not
+  inert data. A hang in sec-1 would have cost only the probe (it runs
+  after the dump, stamped st[96]=74→75).
+
+- **The patch sec-0 constant scan found no transport — only
+  IRQ/reset machinery (fw69, 2026-12-30).** 47104 words swept for 18
+  lui transport constants + CSR words: 4 sec-0 hits, all decoded =
+  HOST_INT_STA (0x7c024200) read + 0x89050100/200 bit0 arm (the arm
+  side of the handlers' RMW-clear), the [0x8105010c]/[0x8901810c]
+  mask-all mirror pair, a `csrwi mie,0` critical section, and a
+  [0x89018108] bit5 set→clear strobe after ROM calls. The patch's
+  gp-relative addressing (lwgp/swgp) hides most data references from
+  a lui scan — the scan's silence is weak evidence, but the sec-1
+  result sharpens it: **exactly one ULM2-base lui exists in either
+  section, 0xe0030b3c (`lui 0x02200`)** — sec-1 code touching
+  ULM2 0x02200xxx is the prime FW-1 command-path candidate.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

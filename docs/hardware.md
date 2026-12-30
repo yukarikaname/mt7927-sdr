@@ -254,6 +254,7 @@ image) — results in firmware/README.md.
 | patch SRAM 0x00900000–0x0090bfff | **DECRYPTED patch sec-0 code at runtime** (code-like: ptr 12–38/page) — the static-RE wall (file encryption) does NOT apply to this image |
 | patch SRAM 0x0090c000–0x0090ffff | dense data + string tables (debug/log messages: "AHB/ABP Bus Emit", "CONN OWNERSHIP API", "conninfra_bus_debug_monitor", "WIFI Set PIN: %d") |
 | patch SRAM 0x00910000–0x00911fff | sparse runtime data (ptr 25/11) |
+| patch sec-1 0xe0020000–0xe0037fff | **224 KiB, wm0-readable (fw68)** — probe words = compressed-instruction pairs (code-like), boot-stable; constant scan (fw69): 27 self-referential lui 0xe0020/0xe0021 (dense 12-byte cluster 0xe00209d4+) + **the only ULM2-base lui in either section, 0xe0030b3c** |
 
 The three live IRQ handlers RMW-clear 0x89050100/0x89050200 bit0,
 call ROM APIs, and read 0x830c1000–0x830c1014 / 0x7c048200/280/284 /
@@ -263,6 +264,29 @@ to 0x00414000 with per-word readback verification (mismatch counter →
 living block); host reads 0x094000. tools/rom_disasm.py disassembles
 the pages (Andes custom ops: lbgp/lwgp/swgp/addigp/sbgp; auipc+jalr =
 ROM calls).
+
+**fw68–fw69 addendum (2026-12-30) — footprint + constant-scan verdicts:**
+the ULM2 three-page footprint is boot-static (0/3072 words across two
+wm0 fires after consecutive vendor boots — no handshake words there;
+the vendor's live per-boot state = the SW_DEF block alone). The sec-0
+constant scan (47104 words, 18 lui transport constants + CSR words)
+decoded the patch's control-register usage: **0x89050100/0x89050200
+bit0 = IRQ arm/clear pair** (sec-0 code at 0x00901502 arms right after
+reading **HOST_INT_STA 0x7c024200** = MT_UWFDMA0(0x200), the host WFDMA
+interrupt status from the MCU view — the patch-side host-ring state
+window); **[0x89018108] bit5 = hardware strobe** (set→clear pulse
+after three ROM calls, a reset/trigger); **[0x8901810c] mirrors
+[0x8105010c]** (mask-all pair, written -1 together); 0x89018 page =
+patch control registers, 0x70025/0x74030/0x74031 = additional patch
+register blocks poked during init. No mailbox/transport constant
+exists in sec-0 code (the patch's gp-relative lwgp/swgp addressing
+hides data refs from a lui scan — silence is weak evidence); the
+sharp result is sec-1's single ULM2 reference (0xe0030b3c) — the
+prime FW-1 command-path candidate. The exp28 research dump = three
+passes of runtime 0x00900000-0x00905ffc (host alias 0x0008a000,
+runtime = exp28 + 0x876000); 0x00901e00-0x00902000 is
+pass-dependent (still-encrypted; one pass shows a register-block
+table 0x89018000/0x89050000-300).
 
 ## Negative results (do not retry)
 

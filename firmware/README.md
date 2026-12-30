@@ -1214,6 +1214,56 @@ reference-comparison table in `docs/roadmap.md`).
   prototype proves the plumbing: capture → region → host read → IQ
   decode, lossless (counter+region protocol), at a measured rate.
 
+- **fw68 (2026-12-30): the two-fire ULM2 footprint diff — STATIC
+  across vendor boots; sec-1 readable and stable.** v65 dump
+  observer: fire B (wm0 after vendor boot N) + fire A2 (wm0 after
+  vendor boot N+1, same image — wm0's own writes cancel), three ULM2
+  pages (0x02200000 base / 0x02210000 adapter / 0x0226c000 rings)
+  readback-verified to 0x00414000 (mism=0 both fires, 3080 words).
+  **Result: 0/3072 words changed B-vs-A2** — the vendor WM rewrites
+  NOTHING on those pages between boots (no handshake/counter words
+  there; the only delta = the three never-written header words 5-7 =
+  stale capture residue). The vendor's live per-boot state is the
+  SW_DEF block alone (fw68a-vs-c SYSRAM diff: swdef 242/256 words
+  change in the fw33/34 bit-flip family, mb 0/256, s8 0/320). The
+  sec-1 probe (4 words each at 0xe0020000/0xe0028000/0xe0037ff0):
+  **readable, no bus hang (st[96]=75), identical across both fires**
+  — the 224 KiB patch section 1 is wm0-readable for the first time;
+  the probe words decode as compressed-instruction pairs (code-like).
+
+- **fw69 (2026-12-30): the patch-code constant scanner — sec-0 =
+  IRQ/reset machinery (no transport); sec-1 code-like with the ONLY
+  ULM2 reference in either section.** v66: in-register sweep of
+  sec-0 (0x00900000-0x00915fff) + sec-1 (0xe0020000-0xe0037fff),
+  47104 words, full coverage, 32 hits: 18 lui transport constants
+  (CCIF peers, SW_DEF, WFDMA view, mailboxes, CIRQ/assert, PDA, DMA,
+  ULM2 bases) + system-CSR words. **sec-0 (4 hits, all decoded
+  offline from the exp28 3-pass dump — runtime = exp28 + 0x876000):**
+  (1) 0x009014e4 reads **HOST_INT_STA** (0x7c024200 =
+  MT_UWFDMA0(0x200), the host WFDMA interrupt status, MCU view) →
+  log call (a0 = 0x0090c4ac, string table) → **arms 0x89050100/
+  0x89050200 bit0** — the arm side of the very registers the live IRQ
+  handlers RMW-clear (fw52-58), completing the arm/clear pair;
+  (2) 0x009024b8 writes -1 to the mirror pair [0x8105010c] AND
+  [0x8901810c] (mask-all, same offset two blocks) then pokes the
+  0x70025 block; (3) 0x00902920 `csrwi mie,0` + depth-counter bump =
+  critical-section entry; (4) 0x00902cfa pulses [0x89018108] bit5
+  (set→clear = hardware strobe) after three ROM calls — a
+  reset/trigger sequence. No mailbox/transport constant among the 18
+  in sec-0; the absence of ULM2 lui hits there is explained by the
+  patch's gp-relative addressing (lwgp/swgp dominate). **sec-1 (28
+  hits): 16× lui 0xe0020 + 11× lui 0xe0021 (self-referential address
+  building, dense 12-byte-spaced cluster at 0xe00209d4-0xe00209f8) +
+  1× lui 0x02200 @ 0xe0030b3c — the only ULM2-base reference in
+  either section: sec-1 code touches ULM2 0x02200xxx = the prime
+  command-path candidate.** Bonus: the exp28 chunks are three passes
+  of the same 24 KiB; runtime 0x00901e00-0x00902000 is
+  pass-dependent (still-encrypted region — the static-RE wall holds
+  there); one pass shows a register-block table (0x89018000/0x89018100,
+  0x89050000/090/100/1fc/300). Next (fw70): dump the three sec-1 hit
+  windows (0xe0020000 / 0xe0020800 / 0xe0030800) and decode the ULM2
+  reference = the FW-1 SERVICE "command location" RE step.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

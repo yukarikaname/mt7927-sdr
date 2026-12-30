@@ -397,6 +397,22 @@
 //! counter + st[113] region); the host polls ST and reads the region
 //! at 0x094000 + k*0x1000. No host->wm0 channel; the ~4 ms spin is
 //! the host-read gap.
+//!//! v65 (fw68): the two-fire ULM2 footprint diff — fire B (after a
+//! vendor boot) dumps 0x02200000/0x02210000/0x0226c000 readback-
+//! verified to 0x00414000 (magic 0xDE792D00); fire A' (after the
+//! NEXT vendor boot, same image) dumps the same pages; the diff = the
+//! vendor WM's per-boot footprint = handshake/counter candidates.
+//! Then the patch sec-1 probe (12 words at 0xe0020000/0xe0028000/
+//! 0xe0037ff0 — first-ever reads of the 224 KiB section 1; a hang
+//! costs only the probe).
+//!//! v66 (fw69): fw68's verdict — the ULM2 3-page footprint is
+//! byte-identical across vendor boots (0/3072); the vendor's live
+//! state = the SW_DEF block (242/256 words change per boot); sec-1
+//! probe words stable. v66 = the patch-code constant scanner: an
+//! in-register sweep of sec-0 (0x00900000-0x00915fff) + sec-1
+//! (0xe0020000-0xe0037fff) for lui transport constants (CCIF/SW_DEF/
+//! MCU-view/mailboxes/CIRQ/DMA/ULM2) + system-CSR words; hits log at
+//! 0x00414000 (cap 1500).
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -609,10 +625,10 @@ const MB: u32 = 0x0040_83c0;
 ///   st[222..477] ULM2 page metrics: 0x02200000 + n*0x1000, same
 ///          encoding (st[222+0x6c] = the 0x0226c000 ring cluster —
 ///          the calibration page)
-/// v64 (fw67) reuses: st[108] = last CR9, st[109] = completion flag,
-///          st[110] = chunk counter (host polls it), st[113] = the
-///          region just captured (host reads 0x094000 + k*0x1000,
-///          1024 words), st[121] = exporter magic 0xDE792C00.
+/// v66 (fw69) reuses: st[108] = scan hit count, st[109] = words
+///          scanned (progress; a hang freezes it mid-range), st[121]
+///          = scan magic 0xDE792E00; the hit log lands at 0x00414000
+///          (host 0x094000): header + up to 1500 {addr, word} pairs.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1111,7 +1127,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_003e); // generation v41 (fw67)
+    stw(6, 0x2000_0040); // generation v43 (fw69)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1435,26 +1451,74 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw67 (v64): the ping-pong triple-buffer exporter. fw66's
-    // mailbox handshake DIED at the root: host writes to SYSRAM do not
-    // stick (exp27 re-confirmed — 60 writes to 0x084020, wm0 never
-    // saw one; "the window is read-only on the write side"). The
-    // exporter runs WM-AUTONOMOUS: cycle the three proven 4 KiB
-    // capture regions (k=0/1/2 — words 0..3071, all BELOW the living
-    // block at word 3536; k=3+ clobbers it, the fw14 rule), one
-    // bounded capture per heartbeat pass with the per-chunk grant
-    // dance (GRANT_B held while the engine writes, released before
-    // the host reads — granted banks freeze host reads AND drop wm0
-    // stores), and signal via ST: st[110] = chunk counter, st[113] =
-    // the region just captured. The host polls st[110] and reads
-    // region st[113] at host 0x094000 + k*0x1000 — no host->wm0
-    // channel needed. The ~4 ms spin after each chunk is the
-    // host-read gap (the next capture's grant freeze starts only
-    // after it). st[108] = last CR9, st[109] = completion flag.
-    let mut chunk_k = 0u32;
-    let mut chunk_n = 0u32;
+    // --- fw69 (v66): the patch-code constant scanner. fw68's verdict:
+    // the ULM2 3-page footprint is byte-identical across vendor boots
+    // (0/3072 changed) — no handshake words there; the vendor's live
+    // per-boot state is the SW_DEF block (242/256 words change, fw33/34's
+    // bit-flip family); the sec-1 probe words are stable. Which code
+    // reads what = the patch RE. sec-0 (0x00900000, decrypted at
+    // runtime — fw57/58) + sec-1 (0xe0020000, readable — fw68) get an
+    // in-register constant scan (~80K words): lui immediates for the
+    // transport candidates (CCIF peers 0x7c019/0x820a1, SW_DEF 0x00401,
+    // the host-WFDMA MCU view 0x7c024, SYSRAM mailboxes 0x00408, CIRQ/
+    // assert 0x89010/0x89018/0x89098, sec-1/PDA 0xe0020, MCU_DMA0/
+    // MEM_DMA 0x54000/0x58000, ULM2 regions 0x02200/0x02208/0x02210/
+    // 0x02260) + system-CSR words (mie/mip/mtvec/mepc/mcause/mtval).
+    // Hits log as {addr, word} pairs at 0x00414000 (cap 1500); the
+    // addresses themselves separate sec-0 from sec-1. Progress stamps
+    // per 4K page in st[109] localize a hang. st[108] = hit count,
+    // st[121] = magic 0xDE792E00.
+    for _ in 0..(1 << 25) {
+        core::hint::spin_loop();
+    }
     stw(96, 70);
-    stw(121, 0xDE79_2C00); // exporter magic
+    let dst = 0x0041_4000 as *mut u32;
+    wr(dst, 0xDE79_2E00); // scan magic
+    wr(dst.add(1), 0x0040_0066); // gen marker (v66/fw69)
+    let ranges: [(u32, u32); 2] = [(0x0090_0000, 0x0091_6000), (0xe002_0000, 0xe003_8000)];
+    const LUIS: [u32; 18] = [
+        0x7c019, 0x7c01a, 0x820a1, 0x820a0, 0x00401, 0x7c024, 0x00408, 0x89010, 0x89018, 0x89098,
+        0xe0020, 0xe0021, 0x54000, 0x58000, 0x02200, 0x02208, 0x02210, 0x02260,
+    ];
+    let mut hits = 0u32;
+    let mut scanned = 0u32;
+    'outer: for (ri, &(lo, hi)) in ranges.iter().enumerate() {
+        let mut a = lo;
+        while a < hi {
+            let v = (a as *const u32).read_volatile();
+            let opcode = v & 0x7f;
+            let imm20 = (v >> 12) & 0xfffff;
+            let hit = (opcode == 0x37 && LUIS.contains(&imm20))
+                || (opcode == 0x73
+                    && matches!(
+                        (v >> 20) & 0xfff,
+                        0x304 | 0x344 | 0x305 | 0x341 | 0x342 | 0x343
+                    ));
+            if hit && hits < 1500 {
+                let e = dst.add(8 + hits as usize * 2);
+                wr(e, a);
+                wr(e.add(1), v);
+                hits += 1;
+            }
+            scanned += 1;
+            a += 4;
+            if a % 0x1000 == 0 {
+                stw(109, scanned);
+                stw(108, hits);
+            }
+            if hits >= 1500 {
+                break 'outer;
+            }
+        }
+        let _ = ri;
+    }
+    stw(108, hits);
+    stw(109, scanned);
+    wr(dst.add(2), hits);
+    wr(dst.add(3), scanned);
+    wr(dst.add(7), 0xDE79_2E00); // done magic
+    stw(121, 0xDE79_2E00);
+    stw(96, 75);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1472,27 +1536,13 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_003e);
+        stw(6, 0x2000_0040);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
         stw(12, 0xDE79_27AA);
         stw(13, mac_rd);
         stw(14, s0);
-        // fw67 (v64): one bounded capture per pass, regions cycling
-        // 0->1->2->0 (triple buffer), grant dance per chunk. The ST
-        // writes land AFTER the grant release (granted banks also drop
-        // wm0 stores — the self-healing next pass covers any drop).
-        chunk_k = (chunk_k + 1) % 3;
-        wr(ROUTE_GRANT_B, GRANT_BITS);
-        let (cr9, ok, _spins) = sub_capture_m(chunk_k, 3);
-        wr(ICAP_CR0, ICAP_IDLE);
-        wr(ROUTE_GRANT_B, 0);
-        chunk_n = chunk_n.wrapping_add(1);
-        stw(113, chunk_k);
-        stw(108, cr9);
-        stw(109, if ok { 1 } else { 0 });
-        stw(110, chunk_n);
         // fw26 (v30): the sweep buffer (st[20..57]), progress (st[58]),
         // trap context (st[59..66]) and magic (st[67]) are one-shot —
         // written after the disarm, when the page is stable; not re-stamped.

@@ -260,6 +260,21 @@ the WM→patch handoff evidence is now **register/IRQ-based, not a
 mailbox** (no mailbox exists in any mapped region: ULM2 structures,
 SYSRAM, pool). Full handler call-graph RE is the next bounded step;
 dynamic MSIP-timed observation remains the fallback.**
+**fw68–fw69 UPDATE (2026-12-30) — the transport search narrowed to
+sec-1**: the two-fire ULM2 footprint diff is boot-STATIC (0/3072
+words across consecutive vendor boots — no handshake words; the
+vendor's live per-boot state = the SW_DEF block alone, 242/256 words
+flip). sec-1 (0xe0020000, 224 KiB) is wm0-readable — probe words =
+compressed-instruction pairs, boot-stable, no bus hang — and the
+47104-word constant scan decoded sec-0's references as pure IRQ/reset
+machinery (HOST_INT_STA 0x7c024200 read + 0x89050100/200 bit0 arm =
+the arm side of the handlers' RMW-clear; [0x89018108] bit5 strobe;
+0x8901810c/0x8105010c mask-all mirror; mie critical sections): no
+transport constant. **Exactly one ULM2-base lui exists in either
+section — 0xe0030b3c in sec-1** — the FW-1 SERVICE "command location"
+RE now targets the three sec-1 hit windows (0xe0020000 / 0xe0020800 /
+0xe0030800; fw70), with the dense 12-byte-spaced self-reference
+cluster (0xe00209d4+) as the structure clue.
 Deeper RFINTF exploration w1700k-guided, and the WFDMA export path),
 **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std
