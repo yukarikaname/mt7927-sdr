@@ -465,15 +465,21 @@
 //! corrupted and wm0 trapped in the heartbeat's CR9 re-read (the patch
 //! init gates the 0x8002 ICAP space; mcause 5 at the CR9 load, HB
 //! frozen — an infinite trap-retry loop).
-//! v75 (fw80): hardened patch call. (1) The heartbeat no longer re-reads
-//! CR9/CR0 (the killer). (2) Pre-zero the gp timer slots the RX-init
-//! hook installer reads (gp-0xa574/78/7c = 0x02208284/88/8c). (3) Mask
-//! mie + mstatus.MIE around the call and re-mask after. (4) Run the call
-//! on an extended stack (top 0x0091fd08, the 9 KiB unused tail of
-//! region 0 above .stack) so deep patch frames cannot smash wm0.
-//! (5) Rich post-call readback (slots, queue fields, timer words,
-//! counters, rxbuf, logger) + a delayed re-read to watch evolution.
-//! Magic 0xDE793700, gen marker 0x004c0075, 48 words.
+//! v75 (fw80): hardened patch call. Fired 2026-12-30: wm0 SURVIVED
+//! (HB ticking — the CR9 heartbeat trap fix works), but init notified
+//! the MCU via the gp-0x12190 ROM ring doorbell (0x81d412, record
+//! (0x5014, 0x11111111) -> ring 0x0220baf4) — the woken MCU sprayed
+//! evolving 0x3fcx3fxx garbage and wm0's post-call flow derailed
+//! (st[96] stuck pre-call, no trap).
+//! v76 (fw81): SILENT init. Pre-set the notify slot gp-0x12190
+//! (0x02200670) to the ROM no-op 0x80eb6e (no MCU wake) and init's
+//! indirect-pointer slot 0xe0024038 to a scratch word (0xe0027368,
+//! the msg-pool head RX init clears anyway). Same hardening as v75
+//! (IRQ mask, extended stack 0x0091fd08, gp = 0x02212800). Return
+//! sentinel st[95] = 0xCAFE proves the call returns; readback adds
+//! ctl_state (expect 2 — the init helper sets it) and the ring idx
+//! (expect 0x23 unchanged — proves the no-op took). Magic 0xDE793800,
+//! gen marker 0x004d0076, 56 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -727,6 +733,12 @@ const MB: u32 = 0x0040_83c0;
 ///          114 delayed re-reads / 115 done, st[121] = done magic
 ///          0xDE793700; the log lands at 0x00414000 (host 0x094000,
 ///          48 words).
+/// v76 (fw81) reuses: st[96] = 116 start / 117 before-reads / 118
+///          calling / 119 after-reads / 120 delayed / 121 done;
+///          st[95] = 0xCAFE return sentinel (written immediately
+///          after the dispatcher call returns); st[121] = done magic
+///          0xDE793800; the log lands at 0x00414000 (host 0x094000,
+///          56 words).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1289,7 +1301,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0049); // generation v52 (fw80)
+    stw(6, 0x2000_004a); // generation v53 (fw81)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1613,34 +1625,40 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw80 (v75): the hardened patch call. fw79 proved the patch
-    // executes on the WM core (gp = 0x02212800, three slots overwritten
-    // as predicted) but left side effects: queue/logger corrupted and
-    // wm0 trapped in the heartbeat's CR9 re-read (now removed). v75:
-    //   (1) pre-zero the gp timer slots the RX-init hook installer
-    //       reads (gp-0xa574/78/7c = 0x02208284/88/8c — timer handles,
-    //       zero = disarmed);
-    //   (2) mask mie + mstatus.MIE around the call and re-mask after
-    //       (the patch may enable device IRQs);
-    //   (3) run the call on the extended stack (top 0x0091fd08 = the
-    //       unused 9 KiB tail of region 0 above .stack) so deep patch
-    //       frames cannot smash wm0's own image;
-    //   (4) rich post-call readback + a delayed re-read (evolution).
-    // Log: 48 words at 0x00414000 (host 0x094000, magic 0xDE793700,
-    // gen 0x004c0075): [0..8) header; [8..12) slots before (FIFO,
-    // LISR, API3, API2); [12..16) queue before (+0/+0x18/+0x20/+0x270);
-    // [16..20) timer words before (0xe00264e4/e8/ec/f0); [20..24)
-    // logger/rxbuf/f058/0 before; [24..28) slots after; [28..32) queue
-    // after; [32..36) timers after; [36..40) f4/f8/rxbuf/f058 after;
-    // [40] logger after; [41] 0; [42] queue delayed re-read; [43] rxbuf
-    // delayed; [44] f058 delayed; [45] done magic; [46..48) zeros.
+    // --- fw81 (v76): the SILENT init call. fw80 proved the call
+    // works but notified the MCU (gp-0x12190 -> ROM 0x81d412 ring
+    // doorbell); the woken MCU sprayed evolving garbage and wm0's
+    // post-call flow derailed. v76 neutralizes the two known hazard
+    // paths before calling:
+    //   (1) notify slot gp-0x12190 (0x02200670) = ROM no-op 0x80eb6e
+    //       -> the init's notify call becomes a no-op, the MCU stays
+    //       dormant (ring idx at 0x0220855c must stay 0x23);
+    //   (2) init's indirect-pointer slot 0xe0024038 = 0xe0027368
+    //       (msg-pool head — RX init clears the pool anyway) -> the
+    //       `sh zero, 0(ptr)` write lands on scratch instead of a
+    //       power-on-random address.
+    // Same hardening as fw80: IRQs masked around the call, extended
+    // stack (top 0x0091fd08), gp = 0x02212800, dispatcher api 0.
+    // Return sentinel st[95] = 0xCAFE proves the call returns.
+    // Expected: slots after = e00200b0/e002015e/e0020182/e0022718,
+    // queue state 1 (stable across the delayed re-read), ctl_state 2
+    // (the init helper sets it), no spray anywhere, wm0 alive.
+    // Log: 56 words at 0x00414000 (host 0x094000, magic 0xDE793800,
+    // gen 0x004d0076): [0..8) header; [8..12) slots before; [12..16)
+    // queue before (+0/+0x18/+0x20/+0x270); [16..20) timers before
+    // (0xe00264e4/e8/ec/f0); [20..24) logger/rxbuf/f058/notify-slot
+    // before; [24..28) slots after; [28..32) queue after; [32..36)
+    // timers after; [36..40) f4/f8/rxbuf/f058 after; [40..44)
+    // logger/notify-slot/ring-idx/ring-base after; [44] pointer-slot
+    // readback; [45] ctl_state readback; [46..50) delayed re-reads
+    // (queue/rxbuf/f058/slot0); [50] done magic; [51..56) zeros.
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 110);
+    stw(96, 116);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3700); // experiment magic
-    wr(dst.add(1), 0x004c_0075); // gen marker (v75/fw80)
+    wr(dst, 0xDE79_3800); // experiment magic
+    wr(dst.add(1), 0x004d_0076); // gen marker (v76/fw81)
     wr(dst.add(2), 0x0221_2800); // gp base (region-1 base)
     wr(dst.add(3), 0xe002_0a9e); // feature dispatcher
     wr(dst.add(4), 0);
@@ -1653,7 +1671,7 @@ pub unsafe extern "C" fn _start() -> ! {
     let timers = [0xe002_64e4u32, 0xe002_64e8, 0xe002_64ec, 0xe002_64f0];
 
     // before-reads
-    stw(96, 111);
+    stw(96, 117);
     for (i, &a) in slots.iter().enumerate() {
         wr(dst.add(8 + i), (a as *const u32).read_volatile());
     }
@@ -1666,17 +1684,14 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(20), (0x0220_0640 as *const u32).read_volatile()); // logger
     wr(dst.add(21), (0xe002_6774 as *const u32).read_volatile()); // rxbuf
     wr(dst.add(22), (0x7c08_f058 as *const u32).read_volatile()); // tx cnt
-    wr(dst.add(23), 0);
+    wr(dst.add(23), (0x0220_0670 as *const u32).read_volatile()); // notify slot
 
-    // pre-zero the gp timer slots the RX-init hook installer reads
-    wr(0x0220_8284 as *mut u32, 0);
-    wr(0x0220_8288 as *mut u32, 0);
-    wr(0x0220_828c as *mut u32, 0);
+    // silent-init pre-sets: notify -> ROM no-op; init pointer -> scratch
+    wr(0x0220_0670 as *mut u32, 0x0080_eb6e);
+    wr(0xe002_4038 as *mut u32, 0xe002_7368);
 
-    // mask IRQs, switch to the extended stack, set gp, call the
-    // dispatcher (api 0 = _scif_init_internal); save/restore around it;
-    // re-mask after; restore sp.
-    stw(96, 112);
+    // mask IRQs, extended stack, gp, call the dispatcher (api 0)
+    stw(96, 118);
     unsafe {
         core::arch::asm!(
             "csrw mie, zero",
@@ -1733,9 +1748,11 @@ pub unsafe extern "C" fn _start() -> ! {
             out("a1") _,
         );
     }
+    // return sentinel: proves the call returned to wm0
+    stw(95, 0xCAFE);
 
     // after-reads
-    stw(96, 113);
+    stw(96, 119);
     for (i, &a) in slots.iter().enumerate() {
         wr(dst.add(24 + i), (a as *const u32).read_volatile());
     }
@@ -1749,23 +1766,31 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(37), (0xe002_64f8 as *const u32).read_volatile());
     wr(dst.add(38), (0xe002_6774 as *const u32).read_volatile());
     wr(dst.add(39), (0x7c08_f058 as *const u32).read_volatile());
-    wr(dst.add(40), (0x0220_0640 as *const u32).read_volatile());
-    wr(dst.add(41), 0);
+    wr(dst.add(40), (0x0220_0640 as *const u32).read_volatile()); // logger
+    wr(dst.add(41), (0x0220_0670 as *const u32).read_volatile()); // notify slot
+    wr(dst.add(42), (0x0220_855c as *const u32).read_volatile()); // ring idx
+    wr(dst.add(43), (0x0220_8548 as *const u32).read_volatile()); // ring base
+    wr(dst.add(44), (0xe002_4038 as *const u32).read_volatile()); // ptr slot
+    wr(dst.add(45), (0x7c05_b150 as *const u32).read_volatile()); // ctl_state
 
-    // delayed re-reads (evolution watch)
-    stw(96, 114);
+    // delayed re-reads (evolution / spray watch)
+    stw(96, 120);
     for _ in 0..(1 << 22) {
         core::hint::spin_loop();
     }
-    wr(dst.add(42), (0xe002_64fc as *const u32).read_volatile());
-    wr(dst.add(43), (0xe002_6774 as *const u32).read_volatile());
-    wr(dst.add(44), (0x7c08_f058 as *const u32).read_volatile());
-    wr(dst.add(45), 0xDE79_3700); // done magic
-    wr(dst.add(46), 0);
-    wr(dst.add(47), 0);
-    stw(121, 0xDE79_3700);
-    stw(100, 48);
-    stw(96, 115);
+    wr(dst.add(46), (0xe002_64fc as *const u32).read_volatile());
+    wr(dst.add(47), (0xe002_6774 as *const u32).read_volatile());
+    wr(dst.add(48), (0x7c08_f058 as *const u32).read_volatile());
+    wr(dst.add(49), (0x0220_0504 as *const u32).read_volatile());
+    wr(dst.add(50), 0xDE79_3800); // done magic
+    wr(dst.add(51), 0);
+    wr(dst.add(52), 0);
+    wr(dst.add(53), 0);
+    wr(dst.add(54), 0);
+    wr(dst.add(55), 0);
+    stw(121, 0xDE79_3800);
+    stw(100, 56);
+    stw(96, 121);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1783,7 +1808,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0049);
+        stw(6, 0x2000_004a);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
