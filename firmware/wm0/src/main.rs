@@ -624,8 +624,8 @@
 //! a0 = 0x0220039c, the api2 hook slot — a ROM notify/doorbell
 //! service bridge); (c) the block dumps three ROM windows
 //! (0x00807000/0x00809400/0x00813D00, 64 words each) before the
-//! call for offline disassembly. Magic 0xDE794C00, gen marker
-//! 0x00610096, 488 words.
+//! call for offline disassembly. Magic 0xDE794D00, gen marker
+//! 0x00620097, 488 words.
 //! v96 (fw101): THE VENDOR-SERVICE DELEGATION. Offline RE closed the
 //! loop: the ROM trap entry 0x80AA00 saves the full context to ULM2
 //! (regs at 0x022086AC, mstatus/mepc/mcause/mtval at 0x02208698) and
@@ -642,8 +642,19 @@
 //! restore + mret. A DELEGATING re-entrancy guard parks nested
 //! ecalls (st[120] = 0xFEEDxxxx marker). The block adds section 16:
 //! post-run reads of the save area (0x02208698/0x022086AC+0x18) and
-//! the service-written areas (0x02209F80, slots). Magic 0xDE794C00,
-//! gen marker 0x00610096, 512 words.
+//! the service-written areas (0x02209F80, slots). Magic 0xDE794D00,
+//! gen marker 0x00620097, 512 words.
+//! v97 (fw102): the delegation filter. fw101 proved the delegation
+//! mechanism works (the service was entered) but the FIRST ecall
+//! (0x807092, a0=1 — a service query, not a context pointer) was
+//! delegated: the sec-0 handler passed a0=1 to ROM helper2 (0x80DE1A)
+//! which dereferenced it -> LOAD ACCESS FAULT (cause 5) at 0x80DE1C
+//! -> nested trap -> park. v97 delegates ONLY pointer-like a0
+//! (>= 0x00400000: ROM/SYSRAM/ULM2/patch ranges); the a0=1 query
+//! ecall skips as before, so the chain reaches the dispatcher's
+//! retry-loop ecalls (a0 = 0x80a0d8 / the hook slot — real pointers)
+//! which the sec-0 handler can process. Magic 0xDE794D00, gen
+//! marker 0x00620097, 512 words.
 //!//! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
 //!
@@ -980,10 +991,12 @@ const MB: u32 = 0x0040_83c0;
 ///          st[17]/st[18] now also filled for ecall skips; done
 ///          magic 0xDE794A00. v95 (fw100): same phases + three
 ///          ROM-window dumps in section 2; trap ring st[40..47]
-///          (epc) / st[48..55] (a0); done magic 0xDE794C00.
+///          (epc) / st[48..55] (a0); done magic 0xDE794D00.
 ///          v96 (fw101): same phases + section 16 (save-area and
 ///          service-area reads at st[96]=249); st[120] = nested-
-///          ecall park marker; done magic 0xDE794C00; log 512 words.
+///          ecall park marker; done magic 0xDE794D00; log 512 words.
+///          v97 (fw102): same; delegation filtered to pointer-like
+///          a0 (>= 0x00400000); done magic 0xDE794D00.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1384,9 +1397,15 @@ unsafe extern "C" fn trap_handler() {
     if is_ecall {
         let hp = (0x0220_025C as *const u32).read_volatile();
         let guard = DELEGATING.load(core::sync::atomic::Ordering::Relaxed);
+        // fw102: only delegate pointer-like a0 — the first ecall's
+        // a0=1 is a service query, and delegating it faulted inside
+        // ROM helper2 (fw101: cause 5 at 0x80DE1C).
+        let a0v: usize;
+        core::arch::asm!("lw {a}, -40(sp)", a = out(reg) a0v);
         delegate = guard == 0
             && ((0x0080_0000..0x0092_0000).contains(&hp)
-                || (0xe000_0000..0xe010_0000).contains(&hp));
+                || (0xe000_0000..0xe010_0000).contains(&hp))
+            && a0v >= 0x0040_0000;
         if !delegate && guard != 0 {
             // nested ecall inside the service: park with a marker
             ST.add(120)
@@ -1774,7 +1793,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_005e); // generation v73 (fw101)
+    stw(6, 0x2000_005f); // generation v74 (fw102)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -2118,7 +2137,7 @@ pub unsafe extern "C" fn _start() -> ! {
     // FIFO-writer-hook region intake calls) are dumped read-only
     // before the call for offline disassembly.
     // Layout: 488 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794C00, gen 0x00610096): [0..8) header; [8..16) pre-reads;
+    // 0xDE794D00, gen 0x00620097): [0..8) header; [8..16) pre-reads;
     // [16..32) region dump 0xe0022700 (16 w); [32..39) slots {hook
     // first, polls, hook final, target, q_w0, q_w8, ctl};
     // [39..103) ROM 0x00807000 (64 w); [103..167) ROM 0x00809400
@@ -2142,8 +2161,8 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     stw(96, 230);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4C00); // experiment magic
-    wr(dst.add(1), 0x0061_0096); // gen marker (v95/fw100)
+    wr(dst, 0xDE79_4D00); // experiment magic
+    wr(dst.add(1), 0x0062_0097); // gen marker (v95/fw100)
     wr(dst.add(2), 0xe002_2700); // region dump base
     wr(dst.add(3), 0xe002_7368); // entry0
     wr(dst.add(4), 0x0220_039c); // api2 hook slot
@@ -2218,9 +2237,9 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     // fw96 hardening #2: re-disarm + header self-heal
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4C00 {
-        wr(dst, 0xDE79_4C00);
-        wr(dst.add(1), 0x0061_0096);
+    if dst.read_volatile() != 0xDE79_4D00 {
+        wr(dst, 0xDE79_4D00);
+        wr(dst.add(1), 0x0062_0097);
         wr(dst.add(2), 0xe002_2700);
         wr(dst.add(3), 0xe002_7368);
         wr(dst.add(4), 0x0220_039c);
@@ -2299,9 +2318,9 @@ pub unsafe extern "C" fn _start() -> ! {
         core::hint::spin_loop();
     }
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4C00 {
-        wr(dst, 0xDE79_4C00);
-        wr(dst.add(1), 0x0061_0096);
+    if dst.read_volatile() != 0xDE79_4D00 {
+        wr(dst, 0xDE79_4D00);
+        wr(dst.add(1), 0x0062_0097);
         wr(dst.add(2), 0xe002_2700);
         wr(dst.add(3), 0xe002_7368);
         wr(dst.add(4), 0x0220_039c);
@@ -2520,8 +2539,8 @@ pub unsafe extern "C" fn _start() -> ! {
 
     stw(107, mism);
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4C00);
-    stw(121, 0xDE79_4C00);
+    wr(dst.add(5), 0xDE79_4D00);
+    stw(121, 0xDE79_4D00);
     stw(100, 512);
     stw(96, 250);
 
@@ -2541,7 +2560,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_005e);
+        stw(6, 0x2000_005f);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
