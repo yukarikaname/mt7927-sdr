@@ -499,11 +499,21 @@
 //! v79 (fw84): THE FIRST RESPONDER TRANSACTION. After fw83's silent
 //! init + disarm, manually write one 28-byte queue slot at 0xe0026520
 //! (pending=1, progress=0, API-0 header 07123444/0/28ea0000/0, payload
-//! ptr 0), then call the TX engine 0xe0020f04 with gp = 0x02212800
-//! (ctl_state==2 gate satisfied). Observe: portal counters (0x7c08f058
-//! word, 0x7c08f078 byte), free space 0x7c08f048, status 0x7c08f05c,
-//! irqmsk 0x7c08f02c, queue state/tx-idx, slot progress accumulation.
-//! Magic 0xDE793B00, gen marker 0x00500079, 72 words.
+//! ptr 0), then call the TX engine 0xe0020f04 with gp = 0x02212800.
+//! Fired 2026-12-30: the engine call COMPLETED (st[96]=144, no trap,
+//! wm0 alive) and silent init re-verified (4/4 slots, queue 1) — but
+//! the TX engine call RE-TRIGGERS the capture engine, whose DMA
+//! clobbered the window's post-engine reads ([32..57)). The living-
+//! block clobbers (st[121]=0xe0027958 identical across fw79/82/84) are
+//! deterministic patch-code writes through uninitialized pointers, not
+//! DMA.
+//! v80 (fw85): fw84 + a post-engine RE-DISARM (CR0=IDLE again), delay,
+//! then a second-pass re-read/rewrite of the post-engine words
+//! ([43..57)) so the dump lands clean; the first-pass values are kept
+//! for comparison at [57..71). Expected clean post-engine: slot
+//! progress word1 = 0x000c0000 (+12 bytes), f058 +3 words, f078 +12
+//! bytes, queue state 1, pending still 1 (no TX-complete IRQ under
+//! wm0). Magic 0xDE793C00, gen marker 0x00510080, 72 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -778,6 +788,11 @@ const MB: u32 = 0x0040_83c0;
 ///          faulted) / 143 after-engine reads / 144 done; st[95]
 ///          sentinel 0xCAFE, st[93] boot counter, st[121] done magic
 ///          0xDE793B00; log at 0x00414000, 72 words.
+/// v80 (fw85) reuses: st[96] = 136 start / 137 before / 138 init /
+///          139 sentinel+disarm / 140 after-init / 141 slot written /
+///          142 engine call / 143 first-pass reads / 145 re-disarm /
+///          146 second-pass rewrite / 147 done; st[121] done magic
+///          0xDE793C00.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1340,7 +1355,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_004d); // generation v56 (fw84)
+    stw(6, 0x2000_004e); // generation v57 (fw85)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1707,8 +1722,8 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     stw(96, 136);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3B00); // experiment magic
-    wr(dst.add(1), 0x0050_0079); // gen marker (v79/fw84)
+    wr(dst, 0xDE79_3C00); // experiment magic
+    wr(dst.add(1), 0x0051_0080); // gen marker (v80/fw85)
     wr(dst.add(2), 0x0221_2800); // gp base (region-1 base)
     wr(dst.add(3), 0xe002_0a9e); // feature dispatcher
     wr(dst.add(4), 0);
@@ -1876,7 +1891,9 @@ pub unsafe extern "C" fn _start() -> ! {
         );
     }
 
-    // after-engine readbacks
+    // first-pass after-engine readbacks (fw84: the TX engine call
+    // re-triggers the capture engine — these may land clobbered; keep
+    // them at [57..71) for comparison)
     stw(96, 143);
     wr(dst.add(46), (0x7c08_f058 as *const u32).read_volatile());
     wr(dst.add(47), (0x7c08_f078 as *const u32).read_volatile());
@@ -1888,13 +1905,37 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(53), ((SLOT0 + 4) as *const u32).read_volatile());
     wr(dst.add(54), ((SLOT0 + 16) as *const u32).read_volatile());
     wr(dst.add(55), (0x0220_0504 as *const u32).read_volatile());
-    wr(dst.add(56), 0xDE79_3B00); // done magic
-    for i in 57..72 {
-        wr(dst.add(i), 0);
+    for i in 0..10 {
+        wr(dst.add(57 + i), dst.add(46 + i).read_volatile());
     }
-    stw(121, 0xDE79_3B00);
+
+    // fw85: RE-DISARM the capture engine (the TX engine call re-
+    // triggered it), settle, then rewrite [43..56) from a clean
+    // second pass.
+    stw(96, 145);
+    wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
+    for _ in 0..(1 << 20) {
+        core::hint::spin_loop();
+    }
+    stw(96, 146);
+    wr(dst.add(43), (0xe002_651c as *const u32).read_volatile());
+    wr(dst.add(44), (0x7c08_f058 as *const u32).read_volatile());
+    wr(dst.add(45), (0x7c08_f078 as *const u32).read_volatile());
+    wr(dst.add(46), (0x7c08_f058 as *const u32).read_volatile());
+    wr(dst.add(47), (0x7c08_f078 as *const u32).read_volatile());
+    wr(dst.add(48), (0x7c08_f048 as *const u32).read_volatile());
+    wr(dst.add(49), (0x7c08_f05c as *const u32).read_volatile());
+    wr(dst.add(50), (0xe002_64fc as *const u32).read_volatile());
+    wr(dst.add(51), (0xe002_651c as *const u32).read_volatile());
+    wr(dst.add(52), (SLOT0 as *const u32).read_volatile());
+    wr(dst.add(53), ((SLOT0 + 4) as *const u32).read_volatile());
+    wr(dst.add(54), ((SLOT0 + 16) as *const u32).read_volatile());
+    wr(dst.add(55), (0x0220_0504 as *const u32).read_volatile());
+    wr(dst.add(56), 0xDE79_3C00); // done magic
+    wr(dst.add(71), 0);
+    stw(121, 0xDE79_3C00);
     stw(100, 72);
-    stw(96, 144);
+    stw(96, 147);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1912,7 +1953,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_004d);
+        stw(6, 0x2000_004e);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
