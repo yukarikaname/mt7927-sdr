@@ -360,6 +360,29 @@
 //! structure) — the static-RE wall does not apply to the SRAM image.
 //! v59 dumps the handler page + the two context pages for local
 //! disassembly: where the handlers read = the WM->patch interface.
+//!//! v60 (fw62): the CCIF command-transport observer. w1700k pins the
+//! MT7996 transport: the patch forwards host commands to the WM by
+//! s2d_index over the CCIF mailboxes (peer1 0x7c019000 / peer3
+//! 0x820a1000, 48 channels, ACK +0x14, wa2wm ISR). v60 monitors 26
+//! words (CCIF peers + SYSRAM mailbox + probe mailbox), diffs every
+//! ~7 ms pass into a ring log at 0x00414000 (host 0x094000), counts
+//! MSIP edges — watching a real command storm (fw61e driver probe +
+//! ifup) to see how WM-domain commands reach the WM core.
+//!//! v61 (fw63): fw62's 26-word monitor saw ZERO changes across the
+//! whole command storm (11328 passes; MSIP edges = 1, boot-time) —
+//! the transport is NOT the CCIF peer-block heads, the SYSRAM mailbox
+//! 0x00407c00, or the probe mailbox. v61 widens the monitor to 366
+//! words: FULL CCIF peer blocks (64+64 — 48 channels live past the
+//! first 8 words), the ULM2 RX2/RX3 rings (64+64 — the patch's
+//! command staging), the payload head/tail (32+32), the TX6
+//! descriptors (16), SW_DEF/FW_STATE candidates (20), the SYSRAM +
+//! probe mailboxes (10), plus the full mip word. Entry format:
+//! {pass, idx, old, new}.
+//! v62 (fw64): v61 FROZE at pass 0 — a baseline read bus-hung (the
+//! unprobed ranges: CCIF 0x7c019020-0fc / 0x820a1020-0fc, SW_DEF
+//! 0x00401440-4c; the TIMER 0x89020068 precedent). Diagnostic
+//! stamps: st[94] = baseline word index (frozen at the fatal word),
+//! st[93] = main-loop pass, st[95] = in-pass word index /32.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -572,10 +595,11 @@ const MB: u32 = 0x0040_83c0;
 ///   st[222..477] ULM2 page metrics: 0x02200000 + n*0x1000, same
 ///          encoding (st[222+0x6c] = the 0x0226c000 ring cluster —
 ///          the calibration page)
-/// v57 (fw56) reuses: st[108] = dump mismatch count, st[109] = alias
-///          match count (0x02210000 vs 0x02290000, /16), st[121] =
-///          dump magic 0xDE792800; the dump itself lands at
-///          0x00414000 (host 0x094000, 3080 words)
+/// v60 (fw62) reuses: st[108] = observer pass count, st[109] = MSIP
+///          rising edges, st[110] = total change-log entries, st[121]
+///          = observer magic 0xDE792A00; the ring log lives at
+///          0x00414000 (host 0x094000): 8-word header + 800 x 4-word
+///          entries {pass:16|idx:8, old, new, 0}
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1074,7 +1098,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0039); // generation v36 (fw58)
+    stw(6, 0x2000_003c); // generation v39 (fw64)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1398,57 +1422,162 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw58 (v59): the DECRYPTED patch-code dump. fw57's IRQ page
-    // (0x02208000) decoded: a stride-0x20 dispatch table at
-    // 0x02208780+ — {handler, context, id} records — with THREE live
-    // patch-code handlers: 0x00901da4 (ctx 0x0090e020), 0x00901280
-    // (ctx 0x0090c52c), 0x00901f0e (ctx 0x0090e1c4); everything else
-    // = the ROM no-op stub 0x0080eb6e + ctx 0x0081dfa8 (fw32-34's
-    // registration routine output) or small ROM helpers. The patch's
-    // sec-0 (72 KiB at 0x00900000) is DECRYPTED at runtime — the
-    // survey showed code-like structure (ptr 12-38/page) — so the
-    // "encrypted patch = static RE closed" wall does NOT apply to the
-    // runtime SRAM image. This fire dumps the handler page
-    // (0x00901000) + the two context-data pages (0x0090c000,
-    // 0x0090e000), readback-verified to 0x00414000; the handlers get
-    // disassembled locally (tools/rom_disasm.py) to find where the
-    // WM->patch handoff reads its data — the interface itself.
-    // st[108] = dump mismatches; st[121] = 0xDE792800; st[96]:
-    // 70 delay, 71-73 pages, 74 done.
-    for _ in 0..(1 << 25) {
-        core::hint::spin_loop();
-    }
+    // --- fw62 (v60): the CCIF command-transport observer. w1700k's
+    // reference pins the MT7996 command transport: the patch (WA)
+    // forwards host commands to the WM by s2d_index over the CCIF
+    // inter-processor mailboxes (peer1 0x7c019000 / peer3 0x820a1000,
+    // 48 channels, ACK at +0x14, per-peer ISRs incl. wa2wm). FW-1
+    // never saw the writes (one-shot probes, patch encrypted). Now:
+    // 26 monitored words — CCIF peer1/peer3 first 8 words each, the
+    // SYSRAM mailbox block 0x00407c00-0x00407c1c (mt7922-sdr's
+    // MB_STATE/MB_CMD/MB_DONE), and the probe mailbox 0x00404020/24 —
+    // diffed every ~7 ms pass (1<<15 spins) against the previous
+    // pass; every change logs {pass|idx, old, new} into a ring at
+    // 0x00414000 (800 entries x 4 words + 8-word header, magic
+    // 0xDE792A00). MSIP rising edges counted (is the patch also
+    // asserting MSIP alongside CCIF?). The fire runs the fw61e driver
+    // (probe + ifup command storm) so the observer watches a real
+    // command flow. st[108] pass, st[109] MSIP edges, st[110] total
+    // changes, st[121] magic; progress st[96] = 70 (observer running).
+    // 20000 passes (~140 s) then falls through to the heartbeat.
     stw(96, 70);
-    let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_2800); // dump magic
-    wr(dst.add(1), 0x0039_0059); // gen marker (v59/fw58)
-    wr(dst.add(2), 0x0090_1000);
-    wr(dst.add(3), 0x0090_c000);
-    wr(dst.add(4), 0x0090_e000);
-    const PAGES: [u32; 3] = [0x0090_1000, 0x0090_c000, 0x0090_e000];
-    let mut mism = 0u32;
-    for (pi, src) in PAGES.iter().enumerate() {
-        let base = dst.add(8 + pi * 1024);
-        for j in 0..1024u32 {
-            let v = ((*src as usize + j as usize * 4) as *const u32).read_volatile();
-            wr(base.add(j as usize), v);
-            if base.add(j as usize).read_volatile() != v {
-                mism += 1;
+    stw(121, 0xDE79_2A00); // observer magic
+    const MON: [u32; 366] = [
+        0x7c019000, 0x7c019004, 0x7c019008, 0x7c01900c, 0x7c019010, 0x7c019014, 0x7c019018,
+        0x7c01901c, 0x7c019020, 0x7c019024, 0x7c019028, 0x7c01902c, 0x7c019030, 0x7c019034,
+        0x7c019038, 0x7c01903c, 0x7c019040, 0x7c019044, 0x7c019048, 0x7c01904c, 0x7c019050,
+        0x7c019054, 0x7c019058, 0x7c01905c, 0x7c019060, 0x7c019064, 0x7c019068, 0x7c01906c,
+        0x7c019070, 0x7c019074, 0x7c019078, 0x7c01907c, 0x7c019080, 0x7c019084, 0x7c019088,
+        0x7c01908c, 0x7c019090, 0x7c019094, 0x7c019098, 0x7c01909c, 0x7c0190a0, 0x7c0190a4,
+        0x7c0190a8, 0x7c0190ac, 0x7c0190b0, 0x7c0190b4, 0x7c0190b8, 0x7c0190bc, 0x7c0190c0,
+        0x7c0190c4, 0x7c0190c8, 0x7c0190cc, 0x7c0190d0, 0x7c0190d4, 0x7c0190d8, 0x7c0190dc,
+        0x7c0190e0, 0x7c0190e4, 0x7c0190e8, 0x7c0190ec, 0x7c0190f0, 0x7c0190f4, 0x7c0190f8,
+        0x7c0190fc, 0x820a1000, 0x820a1004, 0x820a1008, 0x820a100c, 0x820a1010, 0x820a1014,
+        0x820a1018, 0x820a101c, 0x820a1020, 0x820a1024, 0x820a1028, 0x820a102c, 0x820a1030,
+        0x820a1034, 0x820a1038, 0x820a103c, 0x820a1040, 0x820a1044, 0x820a1048, 0x820a104c,
+        0x820a1050, 0x820a1054, 0x820a1058, 0x820a105c, 0x820a1060, 0x820a1064, 0x820a1068,
+        0x820a106c, 0x820a1070, 0x820a1074, 0x820a1078, 0x820a107c, 0x820a1080, 0x820a1084,
+        0x820a1088, 0x820a108c, 0x820a1090, 0x820a1094, 0x820a1098, 0x820a109c, 0x820a10a0,
+        0x820a10a4, 0x820a10a8, 0x820a10ac, 0x820a10b0, 0x820a10b4, 0x820a10b8, 0x820a10bc,
+        0x820a10c0, 0x820a10c4, 0x820a10c8, 0x820a10cc, 0x820a10d0, 0x820a10d4, 0x820a10d8,
+        0x820a10dc, 0x820a10e0, 0x820a10e4, 0x820a10e8, 0x820a10ec, 0x820a10f0, 0x820a10f4,
+        0x820a10f8, 0x820a10fc, 0x0226ca00, 0x0226ca04, 0x0226ca08, 0x0226ca0c, 0x0226ca10,
+        0x0226ca14, 0x0226ca18, 0x0226ca1c, 0x0226ca20, 0x0226ca24, 0x0226ca28, 0x0226ca2c,
+        0x0226ca30, 0x0226ca34, 0x0226ca38, 0x0226ca3c, 0x0226ca40, 0x0226ca44, 0x0226ca48,
+        0x0226ca4c, 0x0226ca50, 0x0226ca54, 0x0226ca58, 0x0226ca5c, 0x0226ca60, 0x0226ca64,
+        0x0226ca68, 0x0226ca6c, 0x0226ca70, 0x0226ca74, 0x0226ca78, 0x0226ca7c, 0x0226ca80,
+        0x0226ca84, 0x0226ca88, 0x0226ca8c, 0x0226ca90, 0x0226ca94, 0x0226ca98, 0x0226ca9c,
+        0x0226caa0, 0x0226caa4, 0x0226caa8, 0x0226caac, 0x0226cab0, 0x0226cab4, 0x0226cab8,
+        0x0226cabc, 0x0226cac0, 0x0226cac4, 0x0226cac8, 0x0226cacc, 0x0226cad0, 0x0226cad4,
+        0x0226cad8, 0x0226cadc, 0x0226cae0, 0x0226cae4, 0x0226cae8, 0x0226caec, 0x0226caf0,
+        0x0226caf4, 0x0226caf8, 0x0226cafc, 0x0226cc80, 0x0226cc84, 0x0226cc88, 0x0226cc8c,
+        0x0226cc90, 0x0226cc94, 0x0226cc98, 0x0226cc9c, 0x0226cca0, 0x0226cca4, 0x0226cca8,
+        0x0226ccac, 0x0226ccb0, 0x0226ccb4, 0x0226ccb8, 0x0226ccbc, 0x0226ccc0, 0x0226ccc4,
+        0x0226ccc8, 0x0226cccc, 0x0226ccd0, 0x0226ccd4, 0x0226ccd8, 0x0226ccdc, 0x0226cce0,
+        0x0226cce4, 0x0226cce8, 0x0226ccec, 0x0226ccf0, 0x0226ccf4, 0x0226ccf8, 0x0226ccfc,
+        0x0226cd00, 0x0226cd04, 0x0226cd08, 0x0226cd0c, 0x0226cd10, 0x0226cd14, 0x0226cd18,
+        0x0226cd1c, 0x0226cd20, 0x0226cd24, 0x0226cd28, 0x0226cd2c, 0x0226cd30, 0x0226cd34,
+        0x0226cd38, 0x0226cd3c, 0x0226cd40, 0x0226cd44, 0x0226cd48, 0x0226cd4c, 0x0226cd50,
+        0x0226cd54, 0x0226cd58, 0x0226cd5c, 0x0226cd60, 0x0226cd64, 0x0226cd68, 0x0226cd6c,
+        0x0226cd70, 0x0226cd74, 0x0226cd78, 0x0226cd7c, 0x02269700, 0x02269704, 0x02269708,
+        0x0226970c, 0x02269710, 0x02269714, 0x02269718, 0x0226971c, 0x02269720, 0x02269724,
+        0x02269728, 0x0226972c, 0x02269730, 0x02269734, 0x02269738, 0x0226973c, 0x02269740,
+        0x02269744, 0x02269748, 0x0226974c, 0x02269750, 0x02269754, 0x02269758, 0x0226975c,
+        0x02269760, 0x02269764, 0x02269768, 0x0226976c, 0x02269770, 0x02269774, 0x02269778,
+        0x0226977c, 0x0226b900, 0x0226b904, 0x0226b908, 0x0226b90c, 0x0226b910, 0x0226b914,
+        0x0226b918, 0x0226b91c, 0x0226b920, 0x0226b924, 0x0226b928, 0x0226b92c, 0x0226b930,
+        0x0226b934, 0x0226b938, 0x0226b93c, 0x0226b940, 0x0226b944, 0x0226b948, 0x0226b94c,
+        0x0226b950, 0x0226b954, 0x0226b958, 0x0226b95c, 0x0226b960, 0x0226b964, 0x0226b968,
+        0x0226b96c, 0x0226b970, 0x0226b974, 0x0226b978, 0x0226b97c, 0x0226cf00, 0x0226cf04,
+        0x0226cf08, 0x0226cf0c, 0x0226cf10, 0x0226cf14, 0x0226cf18, 0x0226cf1c, 0x0226cf20,
+        0x0226cf24, 0x0226cf28, 0x0226cf2c, 0x0226cf30, 0x0226cf34, 0x0226cf38, 0x0226cf3c,
+        0x00401400, 0x00401404, 0x00401408, 0x0040140c, 0x00401410, 0x00401414, 0x00401418,
+        0x0040141c, 0x00401420, 0x00401424, 0x00401428, 0x0040142c, 0x00401430, 0x00401434,
+        0x00401438, 0x0040143c, 0x00401440, 0x00401444, 0x00401448, 0x0040144c, 0x00407c00,
+        0x00407c04, 0x00407c08, 0x00407c0c, 0x00407c10, 0x00407c14, 0x00407c18, 0x00407c1c,
+        0x00404020, 0x00404024,
+    ];
+    // monitored regions:
+    //   idx   0- 63: CCIF peer1
+    //   idx  64-127: CCIF peer3
+    //   idx 128-191: ULM2 RX2 ring
+    //   idx 192-255: ULM2 RX3 ring
+    //   idx 256-287: ULM2 payload head
+    //   idx 288-319: ULM2 payload tail
+    //   idx 320-335: ULM2 TX6 desc
+    //   idx 336-355: SW_DEF/FW_STATE
+    //   idx 356-363: SYSRAM mb
+    //   idx 364-365: probe mb
+    //   idx 366: the full mip word (special)
+    let log = 0x0041_4000 as *mut u32;
+    wr(log, 0xDE79_2A00);
+    wr(log.add(1), 0x003C_0062); // gen marker (v62/fw64)
+    wr(log.add(2), 800); // capacity
+    wr(log.add(3), 0); // total changes
+    wr(log.add(4), 0); // pass
+    wr(log.add(5), 0); // msip edges
+    wr(log.add(6), 366); // monitored words (+1 mip special)
+    let mut prev = [0u32; 366];
+    for (k, &a) in MON.iter().enumerate() {
+        // fw64 diagnostic: per-word stamp — a bus hang freezes st[94]
+        // at the fatal index (the TIMER 0x89020068 precedent).
+        stw(94, k as u32);
+        prev[k] = (a as *const u32).read_volatile();
+    }
+    let mut total = 0u32;
+    let mut msip = 0u32;
+    let mip: usize;
+    core::arch::asm!("csrr {m}, mip", m = out(reg) mip, options(nostack, preserves_flags));
+    let mut prev_mip = mip;
+    for p in 0..20000u32 {
+        let m: usize;
+        core::arch::asm!("csrr {m}, mip", m = out(reg) m, options(nostack, preserves_flags));
+        if (m & 8) != 0 && (prev_mip & 8) == 0 {
+            msip += 1;
+        }
+        if (m as u32) != (prev_mip as u32) {
+            let e = log.add((8 + (total % 800) * 4) as usize);
+            wr(e, p);
+            wr(e.add(1), 366);
+            wr(e.add(2), prev_mip as u32);
+            wr(e.add(3), m as u32);
+            total += 1;
+        }
+        prev_mip = m;
+        stw(93, p);
+        for (k, &a) in MON.iter().enumerate() {
+            if k % 32 == 0 {
+                stw(95, k as u32);
+            }
+            let v = (a as *const u32).read_volatile();
+            if v != prev[k] {
+                let e = log.add((8 + (total % 800) * 4) as usize);
+                wr(e, p);
+                wr(e.add(1), k as u32);
+                wr(e.add(2), prev[k]);
+                wr(e.add(3), v);
+                total += 1;
+                prev[k] = v;
             }
         }
-        if pi == 0 {
-            stw(96, 71);
-        } else if pi == 1 {
-            stw(96, 72);
-        } else {
-            stw(96, 73);
+        if p % 64 == 0 {
+            stw(108, p);
+            stw(109, msip);
+            stw(110, total);
+            wr(log.add(3), total);
+            wr(log.add(4), p);
+            wr(log.add(5), msip);
+        }
+        for _ in 0..(1 << 15) {
+            core::hint::spin_loop();
         }
     }
-    stw(108, mism);
-    wr(dst.add(5), mism);
-    wr(dst.add(6), 99);
-    wr(dst.add(7), 0xDE79_2800); // done magic
-    stw(121, 0xDE79_2800); // dump magic in ST
+    stw(108, 20000);
+    stw(109, msip);
+    stw(110, total);
+    wr(log.add(3), total);
+    wr(log.add(4), 20000);
+    wr(log.add(5), msip);
     stw(96, 74);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -1467,7 +1596,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0039);
+        stw(6, 0x2000_003c);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

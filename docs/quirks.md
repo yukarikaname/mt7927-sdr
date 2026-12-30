@@ -750,6 +750,24 @@
   (radio dead until a WM responder). The enumerated command surface =
   the FW-1 responder spec (kernel/mt7925e-wm0/README.md).
 
+- **A frozen observer is not necessarily a bus hang (fw63/64,
+  2026-12-30).** v61's 366-word monitor "froze at pass 0" — the real
+  cause was a runtime array OOB (`prev` sized 26, MON 366; bare-metal
+  panic = freeze, no trap record). The fw64 stamp build (st[93] pass /
+  st[94] baseline idx / st[95] in-pass idx) both fixed the size and
+  would have localized a hang precisely. Lesson: size arrays from the
+  const table (`MON.len()`), and stamp progress in any long polling
+  loop — a freeze's cause is otherwise ambiguous (hang vs panic vs
+  slowdown).
+- **The patch's command transport is not in monitorable memory
+  (fw62–64).** Across a full probe+ifup command storm (11200 passes,
+  366 words: CCIF peer blocks, ULM2 rings/payloads/descriptors,
+  SW_DEF, SYSRAM/probe mailboxes, mip): the only change = the boot
+  MSIP edge. The w1700k CCIF-mailbox model does NOT manifest on
+  MT6639 under wm0 — candidates left: patch sec-1 (0xe0020000),
+  CONN_INFRA DIC mailboxes/semaphores, TOP_MISC FW_STATE, or
+  register-space mechanisms.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

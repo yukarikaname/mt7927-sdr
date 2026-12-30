@@ -1144,6 +1144,32 @@ reference-comparison table in `docs/roadmap.md`).
   dead until a WM responder exists) in ~21 s, zero reload cycles.**
   Capture + restore + vendor flow all verified healthy.
 
+- **fw62–fw64 (2026-12-30): the command-transport observer — the
+  patch touches NOTHING monitorable during a command storm.** w1700k
+  pins the MT7996 transport (patch forwards host commands to the WM by
+  s2d_index over CCIF mailboxes, peer1 0x7c019000 / peer3 0x820a1000,
+  48 channels, wa2wm ISR), so wm0 v60/v61 grew a diff-monitor: 26
+  words (fw62), then 366 (fw63: FULL CCIF peer blocks, the ULM2 RX2/RX3
+  rings + payload head/tail + TX6 descriptors, SW_DEF/FW_STATE, the
+  SYSRAM/probe mailboxes) + the full mip word, ~4-7 ms passes, ring
+  log at 0x00414000. **fw62 result (26 words, 11328 passes over the
+  fw61e probe+ifup storm): ZERO changes; MSIP edges = 1 (boot).**
+  fw63 froze at pass 0 — NOT a bus hang: the v61 edit left `prev`
+  sized 26 against MON's 366 (runtime OOB panic on bare metal — the
+  fw64 stamp build (st[93]/[94]/[95]) both fixed the size and would
+  have localized a hang; 4568 passes clean, total=1). **fw64 full
+  storm (366 words, 11200 passes, probe + ifup): the ONLY logged
+  change = mip 0x0→0x8 (the boot-time MSIP edge).** The patch writes
+  no CCIF mailbox word, no ULM2 ring/payload/descriptor word, no
+  SW_DEF word, no SYSRAM/probe-mailbox word while DEV_INFO/BSS_INFO/
+  EDCA/BAND_CONFIG commands time out. The command transport (or the
+  WM-ready gate) lives somewhere else: patch-private sec-1 (0xe0020000,
+  224 KiB, undumped), the CONN_INFRA DIC mailboxes / semaphores
+  (0x7c000xxx — host-visible, never diffed under vendor), TOP_MISC
+  FW_STATE (0x80020000 domain), or the mechanism is register-space
+  (0x83xxxxx). Next: vendor-side register-window scan (fw65) +
+  patch sec-1 RE.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
