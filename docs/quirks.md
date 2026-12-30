@@ -679,6 +679,37 @@
     (0x0d4560-0x0d456f, fw49) — cpu_idx pokes stick and are visible
     from the MCU view.
 
+- **The deliberate-fault handler vehicle can DIE without recovering
+  (fw54, 2026-12-30).** st[97] landed, st[16] did not: the
+  deliberate_fault word trapped (the boot-dependent lenient decoding
+  of fw36/37) and the handler left NO record (st[59..66]/st[17]/[18]
+  clean) — a new failure mode distinct from the fw36 no-trap case;
+  the mailbox was not read, so the diagnosis is incomplete. Fix: the
+  fault vehicle + MSIE unmask were REMOVED from observer firmware
+  (v56); the handler stays installed as a safety net. Lesson: any
+  fire whose only purpose is observation must not contain
+  boot-dependent trap vehicles.
+- **The survey-then-dump method beats blind paging (fw55/56,
+  2026-12-30).** One fire mapped 278 pages (4 KiB each) with a
+  metrics word (nonzero | pointer-like counts) into the living block;
+  the next fires dumped only the hits. The +0x80000 ULM2 alias
+  (0x0228xxxx = 0x0220xxxx, 16/16) halves the effective ULM2 (512
+  KiB) — survey once, trust the mirror.
+- **The patch's runtime SRAM is DECRYPTED (fw57/58, 2026-12-30).**
+  The "MCU patch ENCRYPTED, static RE closed" verdict applies to the
+  FILE (entropy ~7.998); at runtime sec-0 sits decrypted at
+  0x00900000 — wm0 dumps it and rom_disasm.py disassembles it (the
+  Andes custom ops lbgp/lwgp/swgp/addigp/sbgp decode; auipc+jalr
+  pairs = ROM API calls). The IRQ handlers' ctx pointers are debug
+  log strings, and the handlers read hardware registers — the
+  WM→patch handoff is register/IRQ-based, not a mailbox (provisional;
+  call-graph RE pending).
+- **The window-region dump channel is 100% reliable post-disarm
+  (fw52–58).** 0x00414000–0x0041773f (host 0x094000–0x09773f, free
+  when no capture runs): per-word readback-verified stores, mismatch
+  counter = 0 in every fire — the fw0s "markers land without priming"
+  precedent generalizes to 3080-word dumps.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

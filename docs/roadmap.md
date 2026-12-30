@@ -236,6 +236,21 @@ ROM RE closed the static path: the IRQ5 slot = a no-op stub
 table with it), and the MCU patch is ENCRYPTED (both sections, entropy
 ~7.998, key_idx=0x1000000 — the same wall as the WM RAM). FW-1's
 remaining path = dynamic MSIP-timed observation (costlier).**
+**fw52–fw58 UPDATE (2026-12-30) — the encryption wall FALLS at
+runtime**: the patch's sec-0 sits DECRYPTED in SRAM at 0x00900000
+(code-like structure, pointer-rich pages) — the file-encryption
+entropy verdict applies to the .bin, not the runtime image. wm0 dumps
+it (readback-verified window channel, fw55–58) and tools/rom_disasm.py
+disassembles it (Andes custom ops decoded). The ULM2 IRQ dispatch
+table (0x02208780+, stride-0x20 {handler, ctx, id}) is fully mapped:
+3 live patch handlers + the ROM no-op stub field; the handlers' ctx
+pointers are DEBUG/LOG STRINGS ("CONN OWNERSHIP API", "AHB/ABP Bus
+Emit", "WIFI Set PIN: %d"), and the handlers read hardware registers
+(0x830c1000–14, 0x7c048200/280/284, 0x7c05ba88) + call ROM APIs —
+the WM→patch handoff evidence is now **register/IRQ-based, not a
+mailbox** (no mailbox exists in any mapped region: ULM2 structures,
+SYSRAM, pool). Full handler call-graph RE is the next bounded step;
+dynamic MSIP-timed observation remains the fallback.**
 Deeper RFINTF exploration w1700k-guided, and the WFDMA export path),
 **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std

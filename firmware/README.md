@@ -1010,6 +1010,73 @@ reference-comparison table in `docs/roadmap.md`).
   residue dump (the WM core reads ULM2 fine — fw42) with readback-
   verified stores into the free capture-window region.
 
+- **fw52–fw58 (2026-12-30): the ULM2/patch-SRAM excavation — the IRQ
+  dispatch table decoded, the runtime patch is DECRYPTED (the
+  static-RE wall falls), and the WM→patch handoff points
+  register/IRQ-based, not mailbox-based.** Seven fires (v53–v59),
+  building a readback-verified dump channel into the free
+  capture-window region 0x00414000 (host 0x094000, 3080 words,
+  mismatch counter = 0 every fire — the fw0s "window stores land
+  without priming" precedent holds):
+  1. **fw52/53**: the patch ring cluster decoded — RX2 (0x0226ca00,
+     40 entries) + RX3 (0x0226cc80, 40) + TX6 (0x0226cf00, 64) are
+     CONTIGUOUS; RX entries = payload pointers descending
+     0x02269700–0x0226b960 + w1=0x40940000; TX6 = vendor-era DDONE
+     residue. But the command-payload pages are ZERO under wm0 —
+     RX2/RX3 CIDX=39 is the patch's ring PRE-FILL management (the
+     host DMA never writes ULM2 payloads; the patch reads host TX15
+     directly over PCIe — host TX15 CIDX=DIDX=13 confirmed). No MSIP
+     fires during the probe loop (st[59..66] clean, MSIE unmasked).
+  2. **fw54 DIED** in the fw29 handler-test block: the
+     deliberate_fault word trapped this boot and the handler did NOT
+     recover (st[59..66]/st[16] clean — a new failure mode; the
+     mailbox was not read, diagnosis incomplete). The boot-dependent
+     fault vehicle (fw36/37 lesson) was REMOVED in v56; MSIE stays
+     masked in observer fires.
+  3. **fw55 (the survey)**: every 4 KiB page of patch SRAM
+     (0x00900000–0x00915fff) + ULM2 (0x02200000–0x022fffff) got a
+     metrics word (nonzero | pointer-like counts) — 278 pages, one
+     fire. Hits: 0x02210000–0x02212fff = the densest-pointer ULM2
+     region (ptr 161/15/124); 0x02208000–0x02209000 = the IRQ
+     descriptor table; **0x0228xxxx mirrors 0x0220xxxx word-for-word
+     (+0x80000 alias — confirmed 16/16 in fw56: ULM2 effective =
+     512 KiB)**; patch SRAM 0x00900000–0x0090b000 = code-like
+     (ptr 12–38/page), 0x00910000/0x00911000 = sparse data.
+  4. **fw56**: the adapter region = the patch's 64-byte
+     command-buffer allocator (linked lists at 0x0221057c+ with
+     back-pointers to a 0x02210510 head, buffers ascending
+     0x0226ba00+ = the RX2/RX3 payload region, stride-4 pointer
+     arrays, 3-word records) + 0x82073194-9c register-config records
+     at the page head.
+  5. **fw57 — the IRQ dispatch table decoded**: stride-0x20 records
+     {handler, context, id} at 0x02208780+; THREE live patch-code
+     handlers — 0x00901da4 (ctx 0x0090e020), 0x00901280 (ctx
+     0x0090c52c), 0x00901f0e (ctx 0x0090e1c4) — everything else =
+     the ROM no-op stub 0x0080eb6e + ctx 0x0081dfa8 (fw32-34's
+     registration output) or small ROM helpers (0x0080ef5c/7a/98/b6,
+     0x0081141a/7a, 0x0080b620). **The handlers live at 0x009xxxxx =
+     the patch's sec-0 SRAM — DECRYPTED at runtime** (the survey's
+     code-like structure confirms). The "encrypted patch = static RE
+     closed" verdict (fw31-34 era) applies to the FILE, not the
+     runtime SRAM image: wm0 can dump and disassemble the patch.
+  6. **fw58**: the handler page (0x00901000) + context pages dumped;
+     first disassembly pass (tools/rom_disasm.py): all three handlers
+     RMW-clear bit0 of 0x89050100/0x89050200, call ROM APIs
+     (auipc+jalr → 0x0080xxxx), read 0x830c1000–0x830c1014 (five
+     words), 0x7c048200/0x7c048280/0x7c048284 (CONN_INFRA), and
+     0x7c05ba88 (counter RMW); handler 3 is a poll/dispatch loop with
+     a callback table + mask check/clear. **The context pointers are
+     STRING tables** — "AHB/ABP Bus Emit", "CONN OWNERSHIP API",
+     "conninfra_bus_debug_monitor", "WIFI Set PIN: %d", "compact
+     h/wf_wm_sys_cap hub" = debug/log handlers.
+  7. **Interface verdict (provisional)**: no WM→patch mailbox exists
+     in any dumped region (ULM2 structures, SYSRAM, pool all mapped);
+     the handoff evidence points to **register/IRQ-based transfers**
+     (handlers read hardware state and log it). Full certainty needs
+     the deeper RE the runtime decryption now enables (handler call
+     graphs, the remaining patch pages). The dump channel + survey
+     method + disassembly pipeline are banked for it.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

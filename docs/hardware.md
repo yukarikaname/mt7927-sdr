@@ -238,6 +238,32 @@ image) — results in firmware/README.md.
 - **TX ring EXT_CTRL** (0x600+4n): all zero at rest; TX6 self-sets
   DEPTH=2 (0x618=0x2) once the engine runs.
 
+**fw52–fw58 addendum (2026-12-30) — ULM2 / patch-SRAM runtime map
+(WM-core side; dump channel = the free capture-window region
+0x00414000, host 0x094000, readback-verified):**
+
+| Region | Content |
+|:--|:--|
+| ULM2 0x02200000–0x02203fff | base structures (49 patch-code pointers — jump/callback tables) |
+| ULM2 0x02208000–0x02209fff | **IRQ dispatch table**: stride-0x20 {handler, ctx, id} records at 0x02208780+; 3 live patch handlers (0x00901da4/0x00901280/0x00901f0e), rest = ROM stub 0x0080eb6e+ctx 0x0081dfa8 or small ROM helpers; function registry at 0x022080a0–0x02208630 |
+| ULM2 0x0220f000 | allocator hub (101 pointers into the adapter table; WFREG config records) |
+| ULM2 0x02210000–0x02212fff | **command-buffer allocator**: 64-byte buffer linked lists (head 0x02210510, buffers 0x0226ba00+ ascending), stride-4 pointer arrays, 0x82073194-9c register-config records at the head |
+| ULM2 0x02268000–0x0226dfff | ring cluster + payloads: RX2 (0x0226ca00, 40×16B) + RX3 (0x0226cc80, 40×16B) + TX6 (0x0226cf00, 64×16B) CONTIGUOUS; RX entries = payload ptrs + w1=0x40940000 (pre-fill management — the host DMA never writes ULM2 payloads); TX6 = vendor DDONE residue; 0x0226d300–0x0226dffc = entropy residue |
+| ULM2 0x0223f000 | entropy residue (vendor-era; the fw33/34 "bit-flip" region) |
+| ULM2 0x02280000–0x022fffff | **+0x80000 ADDRESS ALIAS of 0x02200000–0x0227ffff** (16/16 word match; ULM2 effective = 512 KiB) |
+| patch SRAM 0x00900000–0x0090bfff | **DECRYPTED patch sec-0 code at runtime** (code-like: ptr 12–38/page) — the static-RE wall (file encryption) does NOT apply to this image |
+| patch SRAM 0x0090c000–0x0090ffff | dense data + string tables (debug/log messages: "AHB/ABP Bus Emit", "CONN OWNERSHIP API", "conninfra_bus_debug_monitor", "WIFI Set PIN: %d") |
+| patch SRAM 0x00910000–0x00911fff | sparse runtime data (ptr 25/11) |
+
+The three live IRQ handlers RMW-clear 0x89050100/0x89050200 bit0,
+call ROM APIs, and read 0x830c1000–0x830c1014 / 0x7c048200/280/284 /
+0x7c05ba88 — the WM→patch handoff evidence points register/IRQ-based
+(no mailbox found in any mapped region). Dump method: wm0 stores pages
+to 0x00414000 with per-word readback verification (mismatch counter →
+living block); host reads 0x094000. tools/rom_disasm.py disassembles
+the pages (Andes custom ops: lbgp/lwgp/swgp/addigp/sbgp; auipc+jalr =
+ROM calls).
+
 ## Negative results (do not retry)
 
 - Host `writel` to SYSRAM window, MISC upper bits, WF registers:
@@ -266,3 +292,11 @@ image) — results in firmware/README.md.
   pool changes, and zero MCU_DMA0 register movement. The event
   staging + WM→patch handoff are host-invisible (ULM2/patch-private;
   the HIF dance is dead). Observation requires the WM core side.
+- A ULM2 WM→patch mailbox: fw52–58 mapped every structured ULM2
+  region (base tables, IRQ dispatch, allocator hub, adapter lists,
+  ring cluster) + the host-visible SYSRAM/pool — no mailbox exists.
+  The handoff is register/IRQ-based (provisional; the runtime
+  decryption now allows full RE to confirm).
+- Command payloads in ULM2 under wm0: the RX2/RX3 payload region
+  reads ZERO — CIDX=39 is pre-fill management, not received data
+  (the patch reads host TX15 over PCIe directly).

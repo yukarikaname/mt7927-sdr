@@ -308,6 +308,58 @@
 //! RX6's cpu_idx (0x0d4568 = 511, the driver's own refill doorbell)
 //! via the extended rawbar wr allowlist, and per-attempt view DIDX
 //! reads (st[178..180]) attribute any landing.
+//!//! v53 (fw52): fw49/50 sealed the verdict — the TX6 delivery never
+//! touches a host ring (cpu_idx poke + vendor-format descriptor refill:
+//! slot diff EMPTY). fw51 (host-side observation, vendor running) then
+//! proved the WM->patch interface is host-invisible: 266 events under
+//! load, zero SYSRAM/pool/MCU_DMA0 movement. v53 = the ULM2 residue
+//! dump observer: three pages (0x0226c000 patch ring cluster,
+//! 0x0226d000 TX6 ring tail, 0x0223f000 the fw33/34 bit-flip TX0 ring
+//! region) land in the free capture-window region 0x00414000 with
+//! per-word readback verification (mismatch count -> st[108]). The
+//! host reads the dump at 0x094000.
+//!//! v54 (fw53): fw52's dump decoded — RX2/RX3/TX6 are contiguous
+//! rings (40/40/64 entries; RX entries w0 = payload ptr descending
+//! 0x02269700-0x0226b960, w1 = 0x40940000; TX6 = DDONE residue;
+//! 0x0226d300+ / 0x0223f000 = vendor residue, pure entropy). The
+//! pages move to the COMMAND PAYLOAD region (0x02269000/a000/b000):
+//! the actual host commands (0x2002d loop traffic) + any patch-side
+//! response staging — the WM→patch interface candidates.
+//!//! v55 (fw54): fw53 found the command-payload region ZERO under wm0
+//! (RX2/RX3 payload pointers = ring pre-fill, not live data) and NO
+//! MSIP fires during the probe loop (st[59..66] clean, MSIE unmasked)
+//! — the interface is still unfound. v55 maps the space instead of
+//! blind-dumping: every 4 KiB page of patch SRAM (0x00900000-0x00915fff)
+//! and ULM2 (0x02200000-0x022fffff) gets a metrics word (nonzero count
+//! | pointer-like count) -> st[200..477]. Structured pages (tables /
+//! adapters / mailboxes) = high pointer counts; the 0x0226c000 ring
+//! page calibrates the metric (~80+ pointers expected).
+//!//! v56 (fw55): fw54 died in the fw29 handler-test block — the
+//! deliberate_fault word trapped this boot and the handler did not
+//! recover (a new failure mode; the fault vehicle is boot-dependent
+//! per fw36/37). Parts 2+3 (deliberate fault + MSIE unmask) are
+//! REMOVED from the observer flow: the survey needs neither, MSIE
+//! stays masked, the handler stays installed as a safety net.
+//!//! v57 (fw56): fw55's survey hit — 0x02210000-0x02212fff is the
+//! densest-pointer ULM2 region (the MT7996 gp/adapter analog), the
+//! IRQ descriptor table sits at 0x02208000-0x02209000, and 0x0228xxxx
+//! mirrors 0x0220xxxx word-for-word (+0x80000 alias). v57 dumps the
+//! adapter region (3 pages, readback-verified) + probes the alias
+//! (16 words, 0x02210000 vs 0x02290000 -> st[109]).
+//!//! v58 (fw57): fw56 decoded the adapter region = the patch's
+//! 64-byte command-buffer allocator (linked lists, back-pointers,
+//! stride-4 pointer arrays) + register-config records; the +0x80000
+//! alias confirmed 16/16 (ULM2 effective = 512 KiB). v58 dumps the
+//! last WM->patch-interface candidates: the IRQ descriptor table
+//! (0x02208000), the allocator hub (0x0220f000), and the ULM2 base
+//! (0x02200000).
+//!//! v59 (fw58): fw57's IRQ page decoded — a stride-0x20 dispatch
+//! table with THREE live patch-code handlers (0x00901da4, 0x00901280,
+//! 0x00901f0e + contexts 0x0090e020/0x0090c52c/0x0090e1c4). The
+//! patch's sec-0 is DECRYPTED at runtime (0x00900000, code-like
+//! structure) — the static-RE wall does not apply to the SRAM image.
+//! v59 dumps the handler page + the two context pages for local
+//! disassembly: where the handlers read = the WM->patch interface.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -488,11 +540,13 @@ const MB: u32 = 0x0040_83c0;
 ///   st[107] fw36 DMA0-probe magic 0xDE7927AA (one-shot)
 ///   st[108..110] fw47 (v48) TX6 DIDX after attempts 1/2/3 of the
 ///          proven recipe (bit15 clear; 1->1->1 = re-publish fine,
-///          1->0->0 = a consumed phase does not re-arm)
+///          1->0->0 = a consumed phase does not re-arm). v53 (fw52):
+///          st[108] = the dump's readback mismatch count
 ///   st[111..117] readbacks: TX6 BASE/CNT/CIDX, GLO_CFG, INT_STA,
 ///          TX6_EXT_CTRL, RST_DTX_PTR
 ///   st[119]/st[120] desc0 w0/w1 final readback
-///   st[121] fw37 publish magic 0xDE7927AA (one-shot)
+///   st[121] fw37 publish magic 0xDE7927AA (one-shot); v53 (fw52):
+///          the ULM2 dump magic 0xDE792800
 ///   st[122..153] fw42 patch TX6 descriptor dump (8 x 4 words)
 ///   st[154] fw42 dump magic
 ///   st[155]/st[156] desc0 w1 readback after attempts 1/2 (bit15 =
@@ -509,6 +563,19 @@ const MB: u32 = 0x0040_83c0;
 ///   st[175..177] post-RST CIDX (attempts 1/2/3)
 ///   st[178..180] host RX6 MCU-view DIDX after attempts 1/2/3 (the
 ///          per-attempt landing attribution)
+/// v55 (fw54) survey slots (dormant in v57 — the map is banked):
+///   st[196] survey magic 0xDE792900
+///   st[197] survey progress (page counter; 99 = done)
+///   st[198] total nonzero words surveyed (sanity)
+///   st[200..221] patch SRAM page metrics: 0x00900000 + n*0x1000,
+///          word = [15:0] nonzero count | [23:16] pointer-like count
+///   st[222..477] ULM2 page metrics: 0x02200000 + n*0x1000, same
+///          encoding (st[222+0x6c] = the 0x0226c000 ring cluster —
+///          the calibration page)
+/// v57 (fw56) reuses: st[108] = dump mismatch count, st[109] = alias
+///          match count (0x02210000 vs 0x02290000, /16), st[121] =
+///          dump magic 0xDE792800; the dump itself lands at
+///          0x00414000 (host 0x094000, 3080 words)
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -678,6 +745,16 @@ unsafe fn rmw(a: *mut u32, clr: u32, set: u32) {
 /// free-run stream cannot clobber the record (that is why v10 moved it
 /// there and v11 gave it stride-8 addressing).
 #[no_mangle]
+/// Pointer-like test for the fw54 survey: a word counts as a pointer
+/// when it lands in one of the MCU-visible ranges (SYSRAM 0x004xxxxx,
+/// patch SRAM 0x009xxxxx, ULM2 0x022xxxxx, UMAC pool 0xe04xxxxx).
+unsafe fn is_mcu_ptr(v: u32) -> bool {
+    (0x0040_0000..0x0042_0000).contains(&v)
+        || (0x0090_0000..0x0092_0000).contains(&v)
+        || (0x0220_0000..0x0230_0000).contains(&v)
+        || (0xe040_0000..0xe050_0000).contains(&v)
+}
+
 unsafe extern "C" fn trap_handler() {
     // fw28 (v32): SAVE x1-x31 sp-relative FIRST — before anything
     // touches a register. RISC-V trap entry saves nothing, and fw27
@@ -917,6 +994,9 @@ unsafe fn gain_write0(off: u32, val: u32) {
 /// saved ra), restores all registers and mrets — the resume lands in
 /// _start after the call.
 #[inline(never)]
+// fw55: the call site left the observer flow (boot-dependent trap +
+// handler non-recovery killed fw54); the vehicle stays for reference.
+#[allow(dead_code)]
 unsafe fn deliberate_fault() {
     // lw x11, 0(x10) with funct3=7 (reserved) => illegal instruction.
     // NO `nomem` option: fw30's `nomem` + no outputs made the asm look
@@ -994,7 +1074,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0032); // generation v29 (fw49)
+    stw(6, 0x2000_0039); // generation v36 (fw58)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1005,7 +1085,7 @@ pub unsafe extern "C" fn _start() -> ! {
                // patch-descriptor dump [122..154], (fw43+) the RX6-view
                // bracket [155..165], (fw46/v47) the pre-reads [166..170],
                // and (fw47/v48) the post-RST DIDX/CIDX [172..177].
-    for slot in 15..=177 {
+    for slot in 15..=477 {
         stw(slot, 0);
     }
     stw(0, 0x1000_0001); // M1: entered _start
@@ -1251,20 +1331,18 @@ pub unsafe extern "C" fn _start() -> ! {
     let mip_rd: usize;
     core::arch::asm!("csrr {m}, mip", m = out(reg) mip_rd, options(nostack, preserves_flags));
     stw(15, mip_rd as u32);
-    // Part 2: deliberate one-shot exception — the handler (TEST_ARM
-    // fixup path) records it (st[59..66] + duplicate st[17]/st[18]),
-    // redirects mepc to deliberate_fault's return point, restores and
-    // mrets; st[16] is written ONLY if the resume landed.
-    TEST_ARM = 1;
-    deliberate_fault();
-    TEST_ARM = 0;
-    stw(16, 0xFA92_7AA1);
-    // Part 3: unmask MSIE — if mip.msip is writable, part 1's assert
-    // is pending and the interrupt path (v32 preserve+resume) fires
-    // deterministically (st[66] -> 2, st[59] -> 0x80000003); if an
-    // MCU MSIP is also pending (intermittent), same path. Either way
-    // the resume is register-preserving now. One capture per path.
-    core::arch::asm!("li t0, 8", "csrw mie, t0", out("t0") _, options(nostack));
+    // v56 (fw55): Parts 2+3 REMOVED from the observer flow. fw54 died
+    // here: st[97] landed, st[16] did not — the deliberate_fault word
+    // TRAPPED this boot (the boot-dependent lenient-decoding lesson,
+    // fw36/fw37) and the handler did NOT recover (st[59..66]/st[17]/
+    // [18] clean — a new failure mode; the mailbox was not read, so
+    // the diagnosis is incomplete). The fault vehicle is a fw29-37
+    // diagnostic relic, not needed for the survey: drop it, keep the
+    // handler installed as a safety net, and leave MSIE MASKED during
+    // the survey (fw52/53 already answered the MSIP question: no MCU
+    // assertion during the probe loop — st[59..66] clean with MSIE
+    // unmasked). deliberate_fault/TEST_ARM stay in the code for
+    // reference (the handler's TEST_ARM path is unchanged).
 
     // --- fw36 (v39): DMA0 probe, wm0 side. fw35 (host-side survey)
     // proved MCU_DMA0 exists at 0x54000000 (INFO 0xBC001008: 8 TX /
@@ -1320,127 +1398,58 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw47 (v48): the IFACE-UP landing test + retry characterization.
-    // fw46 confirmed the DDONE hypothesis: A/B/C consumed (DIDX=1) with
-    // w1 bit15 CLEAR (0x4040 halfword RMW); fw43-45 stalled with bit15
-    // SET. But consumption landed in NO host RX ring (view DIDX frozen
-    // at 7). New suspect: every fire runs with wlp10s0 DOWN — if mt76
-    // refills the RX rings (buffers + ownership) only when the netdev is
-    // up, the host RX6 ring has no DMA-owned descriptors and delivery
-    // silently goes nowhere. The script brings the interface up at
-    // T~4 s; the delay grows to ~8.8 s (1<<26) so the refill precedes
-    // the publish. Three attempts of the proven recipe (settling between
-    // them) also characterize fw46's Phase D anomaly (re-publish after
-    // a consumed phase): attempts 2/3 run regardless, so 1->1->1 =
-    // re-publish fine (D was a one-off), 1->0->0 = a consumed phase
-    // does not re-arm. Progress: 70 pre-reads, 71 view-pre, 72/73/74
-    // attempts 1/2/3, 77 view-post, 80 readbacks, 90 dump, 99 done.
-    // v50 (fw49): the delay returns to 1<<26 — fw48 proved 1<<27
-    // overshoots the script's read window (wm0 was still spinning at
-    // T~34 s; the probe's 0x2002d retry loop also means the netdev
-    // never reaches "ready", so the script's ifup can never succeed).
-    // The refill lever moves to the HOST side: the script pokes host
-    // RX6's cpu_idx (0x0d4568 = 511) via the extended rawbar wr
-    // allowlist, simulating the driver refill that never runs. Per-
-    // attempt view DIDX reads (st[178..180]) attribute any landing to
-    // the attempt that produced it.
-    for _ in 0..(1 << 26) {
+    // --- fw58 (v59): the DECRYPTED patch-code dump. fw57's IRQ page
+    // (0x02208000) decoded: a stride-0x20 dispatch table at
+    // 0x02208780+ — {handler, context, id} records — with THREE live
+    // patch-code handlers: 0x00901da4 (ctx 0x0090e020), 0x00901280
+    // (ctx 0x0090c52c), 0x00901f0e (ctx 0x0090e1c4); everything else
+    // = the ROM no-op stub 0x0080eb6e + ctx 0x0081dfa8 (fw32-34's
+    // registration routine output) or small ROM helpers. The patch's
+    // sec-0 (72 KiB at 0x00900000) is DECRYPTED at runtime — the
+    // survey showed code-like structure (ptr 12-38/page) — so the
+    // "encrypted patch = static RE closed" wall does NOT apply to the
+    // runtime SRAM image. This fire dumps the handler page
+    // (0x00901000) + the two context-data pages (0x0090c000,
+    // 0x0090e000), readback-verified to 0x00414000; the handlers get
+    // disassembled locally (tools/rom_disasm.py) to find where the
+    // WM->patch handoff reads its data — the interface itself.
+    // st[108] = dump mismatches; st[121] = 0xDE792800; st[96]:
+    // 70 delay, 71-73 pages, 74 done.
+    for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
     stw(96, 70);
-    stw(166, (0x5400_0360 as *const u32).read_volatile()); // TX6 pre BASE
-    stw(167, (0x5400_0364 as *const u32).read_volatile()); // pre CNT
-    stw(168, (0x5400_0368 as *const u32).read_volatile()); // pre CIDX
-    stw(169, (0x5400_036c as *const u32).read_volatile()); // pre DIDX
-    stw(170, (0x5400_0208 as *const u32).read_volatile()); // pre GLO_CFG
-    stw(96, 71);
-    stw(157, (0x7c02_4560 as *const u32).read_volatile()); // view BASE
-    stw(158, (0x7c02_4564 as *const u32).read_volatile()); // view CNT
-    stw(159, (0x7c02_4568 as *const u32).read_volatile()); // view CIDX
-    stw(160, (0x7c02_456c as *const u32).read_volatile()); // view DIDX
-    let mut att = 0u32;
-    loop {
-        att += 1;
-        wr(0x5400_020c as *mut u32, 1 << 6); // RST_DTX_PTR bit6 = TX6 reset
-        for _ in 0..(1 << 16) {
-            core::hint::spin_loop();
+    let dst = 0x0041_4000 as *mut u32;
+    wr(dst, 0xDE79_2800); // dump magic
+    wr(dst.add(1), 0x0039_0059); // gen marker (v59/fw58)
+    wr(dst.add(2), 0x0090_1000);
+    wr(dst.add(3), 0x0090_c000);
+    wr(dst.add(4), 0x0090_e000);
+    const PAGES: [u32; 3] = [0x0090_1000, 0x0090_c000, 0x0090_e000];
+    let mut mism = 0u32;
+    for (pi, src) in PAGES.iter().enumerate() {
+        let base = dst.add(8 + pi * 1024);
+        for j in 0..1024u32 {
+            let v = ((*src as usize + j as usize * 4) as *const u32).read_volatile();
+            wr(base.add(j as usize), v);
+            if base.add(j as usize).read_volatile() != v {
+                mism += 1;
+            }
         }
-        let pd = (0x5400_036c as *const u32).read_volatile();
-        let pc = (0x5400_0368 as *const u32).read_volatile();
-        if att == 1 {
-            stw(172, pd);
-            stw(175, pc);
-        } else if att == 2 {
-            stw(173, pd);
-            stw(176, pc);
-        } else {
-            stw(174, pd);
-            stw(177, pc);
-        }
-        wr(0x5400_0360 as *mut u32, 0x0223_fd40); // TX6_BASE
-        wr(0x5400_0364 as *mut u32, 8); // TX6_CNT
-        wr(0x0223_fd40 as *mut u32, 0xe040_0000); // desc0 w0 = pool
-        let w1 = ((0x0223_fd40 + 4) as *const u32).read_volatile();
-        wr(
-            (0x0223_fd40 + 4) as *mut u32,
-            (w1 & 0x0000_ffff) | 0x4040_0000, // LS0|64, DDONE clear
-        );
-        core::arch::asm!("fence w,w", options(nostack, nomem));
-        wr(0x5400_0368 as *mut u32, 1); // CIDX = 1: publish
-        for _ in 0..(1 << 18) {
-            core::hint::spin_loop();
-        }
-        let didx = (0x5400_036c as *const u32).read_volatile();
-        if att == 1 {
+        if pi == 0 {
+            stw(96, 71);
+        } else if pi == 1 {
             stw(96, 72);
-            stw(108, didx);
-            stw(155, ((0x0223_fd40 + 4) as *const u32).read_volatile()); // w1 post-att1
-            stw(178, (0x7c02_456c as *const u32).read_volatile()); // view DIDX post-att1
-        } else if att == 2 {
-            stw(96, 73);
-            stw(109, didx);
-            stw(156, ((0x0223_fd40 + 4) as *const u32).read_volatile()); // w1 post-att2
-            stw(179, (0x7c02_456c as *const u32).read_volatile()); // view DIDX post-att2
         } else {
-            stw(96, 74);
-            stw(110, didx);
-            stw(180, (0x7c02_456c as *const u32).read_volatile()); // view DIDX post-att3
-        }
-        if att >= 3 {
-            break;
-        }
-        for _ in 0..(1 << 16) {
-            core::hint::spin_loop();
+            stw(96, 73);
         }
     }
-    // post-attempt host RX6 view (the landing observation)
-    stw(96, 77);
-    stw(161, (0x7c02_4560 as *const u32).read_volatile()); // view BASE
-    stw(162, (0x7c02_4564 as *const u32).read_volatile()); // view CNT
-    stw(163, (0x7c02_4568 as *const u32).read_volatile()); // view CIDX
-    stw(164, (0x7c02_456c as *const u32).read_volatile()); // view DIDX
-    stw(165, 0xDE79_27AA); // view-bracket magic
-    stw(96, 80);
-    stw(111, (0x5400_0360 as *const u32).read_volatile()); // BASE readback
-    stw(112, (0x5400_0364 as *const u32).read_volatile()); // CNT readback
-    stw(113, (0x5400_0368 as *const u32).read_volatile()); // CIDX readback
-    stw(114, (0x5400_0208 as *const u32).read_volatile()); // GLO_CFG
-    stw(115, (0x5400_0110 as *const u32).read_volatile()); // INT_STA
-    stw(116, (0x5400_0618 as *const u32).read_volatile()); // TX6_EXT_CTRL
-    stw(117, (0x5400_020c as *const u32).read_volatile()); // RST_DTX_PTR
-    stw(119, (0x0223_fd40 as *const u32).read_volatile()); // desc0 w0
-    stw(120, ((0x0223_fd40 + 4) as *const u32).read_volatile()); // desc0 w1
-    stw(121, 0xDE79_27AA); // publish magic
-                           // fw42's patch-descriptor dump (kept — stable reference data)
-    stw(96, 90);
-    for (i, _) in (0..8u32).enumerate() {
-        for (j, _) in (0..4u32).enumerate() {
-            let a = 0x0226_cf00 + i * 16 + j * 4;
-            stw(122 + i * 4 + j, (a as *const u32).read_volatile());
-        }
-    }
-    stw(154, 0xDE79_27AA); // dump magic
-    stw(96, 99);
+    stw(108, mism);
+    wr(dst.add(5), mism);
+    wr(dst.add(6), 99);
+    wr(dst.add(7), 0xDE79_2800); // done magic
+    stw(121, 0xDE79_2800); // dump magic in ST
+    stw(96, 74);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1458,7 +1467,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0032);
+        stw(6, 0x2000_0039);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());
