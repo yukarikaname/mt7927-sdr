@@ -584,7 +584,16 @@
 //! between dump sections, around plant/portal/done) + a post-settle
 //! header self-heal (rewrite dst[0..8) if the magic was swept). Same
 //! experiment otherwise. Magic 0xDE794700, gen marker 0x005c0091,
-//! 480 words.
+//! 480 words. Fired 2026-12-31: fully clean (§8.26).
+//! v92 (fw97): THE INTAKE CALL. Same hardened sequence; before the
+//! call, live-dump 0xe0022700-0xe0022740 (the fw7x-era dump showed
+//! an invalid halfword 0x9240 at the hook value 0xe0022718, with the
+//! real prologue `lui s2, 0xe0026` (0xe0026937) at +2). Runtime
+//! target choice: slot+2 iff the bytes there compose 0xe0026937,
+//! else the raw slot value. a0 = &planted-entry0; observe
+//! consumption (in_use cleared, alloc/cur counters, a fresh entry
+//! in_use=1, rx_idx, staging). Re-dump the region after the call.
+//! Magic 0xDE794800, gen marker 0x005d0092, 296 words.
 //!//! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
 //!
@@ -901,14 +910,20 @@ const MB: u32 = 0x0040_83c0;
 ///          st[101] = section, st[100] = word index within section,
 ///          st[107] = mismatch count; done magic in st[121] AND
 ///          window word [5]; log at 0x00414000, 3080 words.
-/// v90 (fw95) reuses: st[96] = 210 start / 211 init / 213 pre-reads /
-///          214 queue / 215 hooks / 216 staging / 217 pool / 218
-///          regs / 219 plant / 220 post-plant / 222 settle re-read /
-///          223 portal write / 224 post-read / 226 post-read2 / 227
-///          done; st[101] = section (1..9), st[100] = word index,
-///          st[107] = mismatch count; done magic in st[121] AND
-///          window word [5]; log at 0x00414000, 480 words. v91
-///          (fw96) reuses the same phases; done magic 0xDE794700.
+/// v90 (fw95) reuses: st[96] = 210..227 phases; st[101] = section,
+///          st[100] = word index, st[107] = mismatch count; done
+///          magic in st[121] AND window word [5]; log at 0x00414000,
+///          480 words. v91 (fw96) reuses the same phases; done magic
+///          0xDE794700. v92 (fw97) reuses: st[96] = 230 start / 231
+///          init / 233 pre / 234 region dump / 235 slots / 236 pool
+///          pre / 237 staging pre / 238 plant / 239 post-plant / 240
+///          THE CALL / 241 post entry / 242 post queue / 243 post
+///          staging / 244 post regs / 245 region after / 246 settle /
+///          248 settle2 / 250 done; st[101] = section, st[100] = word
+///          index, st[107] = mismatch count; done magic 0xDE794800 in
+///          st[121] AND window word [5]; log at 0x00414000, 296
+///          words. A freeze at 240 = the intake call trapped/hung
+///          (mailbox st[8]/st[9] localizes a trap).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1513,7 +1528,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0059); // generation v68 (fw96)
+    stw(6, 0x2000_005a); // generation v69 (fw97)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1843,53 +1858,54 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw95 (v90): the LIVE RX-infrastructure baseline. Sequence:
-    // verified silent init (fw79/83 recipe: notify slot -> ROM no-op,
-    // init pointer slot -> pool scratch, call init 0xe002099c(0,0) in
-    // the returning gp context) -> disarm + wake RMW -> settle ->
-    // deep-read the queue (0xe00264fc, 64 words: state/+0x18 seed/
-    // +0x21 tx_idx/+0x22 rx_idx/counters), the gp hook slots (API2
-    // 0x0220039c, API3 0x022003a0, FIFO-writer 0x02200504, LISR
-    // 0x0220051c, notify 0x02200670, logger 0x02200640 + the notify
-    // ring base/idx), the RX staging (0xe0026774, 68 words) and pool
-    // entries 0-4; plant a test message into entry 0 (in_use=1,
-    // size=0x20 <= SCIF_RX_MAX_SIZE 0x40, type=2, w12=0xCA51);
-    // settle + re-read (idle consumption check); gentle portal write
-    // (fw89's 3-word frame) + RX register re-reads (own-TX loopback
-    // check). NO unverified calls beyond the proven init.
-    // Layout: 480 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794600, gen 0x005b0090): [0..8) header; [8..16) pre-reads;
-    // [16..80) queue; [80..88) hooks; [88..156) staging; [156..256)
-    // pool 0-4; [256..272) regs; [272..372) post-plant pool 0-4;
-    // [372..412) settle re-read pool 0-1; [412..420) settle counters;
-    // [420..428) post-write; [428..436) post-settle2; [436..480)
-    // zero. Word [5] = second done magic (written last).
+    // --- fw97 (v92): THE INTAKE CALL. The fw96 baseline proved the
+    // RX-side init ran (api2 hook slot gp-0x12464 = 0x0220039c holds
+    // 0xe0022718) and the planted pool entry survives idle. Now call
+    // the intake handler with a0 = &entry0 and watch consumption.
+    // The fw7x-era dump of 0xe0022718 showed an invalid halfword
+    // 0x9240 with the real prologue (lui s2, 0xe0026 = 0xe0026937)
+    // at +2 — so: live-dump 0xe0022700-0xe0022740 first, then choose
+    // the target at runtime (slot+2 iff the bytes there compose
+    // 0xe0026937, else the raw slot value). Everything pre-call is
+    // logged so a trap/hang in the call still yields the full
+    // pre-state. The hardened v91 disarm pattern (phase boundaries +
+    // header self-heal) is reused.
+    // Layout: 296 words at 0x00414000 (host 0x094000, magic
+    // 0xDE794800, gen 0x005d0092): [0..8) header; [8..16) pre-reads;
+    // [16..32) region dump 0xe0022700 (16 w); [32..37) slots {hook
+    // raw, chosen target, queue w0, queue w8, ctl_state}; [37..57)
+    // entry0 pre-plant (20 w); [57..125) staging pre (68 w);
+    // [125..145) entry0 post-plant; [145..147) counters {alloc, cur};
+    // [147..167) post-call entry0; [167..183) post-call queue (16 w);
+    // [183..251) post-call staging (68 w); [251..259) post-call regs
+    // {alloc, cur, f058, f078, f070, f074, f05c, hook}; [259..275)
+    // region dump after the call; [275..283) settle re-read {e0 w0..
+    // w3, alloc, cur, q, stg}; [283..291) settle2 re-read (same 8);
+    // [291..296) zero. Word [5] = second done magic (written last).
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 210);
+    stw(96, 230);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4700); // experiment magic
-    wr(dst.add(1), 0x005c_0091); // gen marker (v91/fw96)
-    wr(dst.add(2), 0xe002_64fc); // queue base
-    wr(dst.add(3), 0xe002_6774); // staging base
-    wr(dst.add(4), 0xe002_7368); // pool base
+    wr(dst, 0xDE79_4800); // experiment magic
+    wr(dst.add(1), 0x005d_0092); // gen marker (v92/fw97)
+    wr(dst.add(2), 0xe002_2700); // region dump base
+    wr(dst.add(3), 0xe002_7368); // entry0
+    wr(dst.add(4), 0x0220_039c); // api2 hook slot
     wr(dst.add(5), 0); // second done magic (written last)
-    wr(dst.add(6), 480);
+    wr(dst.add(6), 296);
     wr(dst.add(7), 0);
-    for i in 436..480 {
+    for i in 291..296 {
         wr(dst.add(i), 0);
     }
 
-    // silent-init pre-sets (fw83 recipe)
+    // silent-init pre-sets (fw83 recipe) + pre-init disarm
     wr(0x0220_0670 as *mut u32, 0x0080_eb6e);
     wr(0xe002_4038 as *mut u32, 0xe002_7368);
-    // fw96 hardening: CR0=IDLE BEFORE init too (ICAP state can persist
-    // across fires; fw95's window was swept by an init-triggered DMA)
-    wr(0x8002_3090 as *mut u32, 0x400);
+    wr(0x8002_3090 as *mut u32, 0x400); // fw96: CR0=IDLE before init
 
     // init call (fw79's returning context)
-    stw(96, 211);
+    stw(96, 231);
     unsafe {
         core::arch::asm!(
             "addi sp, sp, -64",
@@ -1936,10 +1952,9 @@ pub unsafe extern "C" fn _start() -> ! {
         );
     }
     stw(95, 0xCAFE);
-    // fw96 hardening #1: immediate post-init disarm (the init chain
-    // re-triggers the ICAP capture engine — fw95's race)
-    wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
-                                        // wake RMW (fw75 recipe — keeps the block enabled)
+    // fw96 hardening #1: immediate post-init disarm
+    wr(0x8002_3090 as *mut u32, 0x400);
+    // wake RMW (fw75 recipe — keeps the block enabled)
     let wa = (0x7c08_f014 as *const u32).read_volatile() | 0xff00;
     wr(0x7c08_f014 as *mut u32, wa);
     let wb = (0x7c08_f044 as *const u32).read_volatile() | 0xff00;
@@ -1949,42 +1964,20 @@ pub unsafe extern "C" fn _start() -> ! {
     for _ in 0..(1 << 18) {
         core::hint::spin_loop();
     }
-    // fw96 hardening #2: re-disarm after the settle + header
-    // self-heal (if the engine's DMA swept the window pre-disarm,
-    // rewrite the 8 header words so the log stays identifiable)
+    // fw96 hardening #2: re-disarm + header self-heal
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4700 {
-        wr(dst, 0xDE79_4700);
-        wr(dst.add(1), 0x005c_0091);
-        wr(dst.add(2), 0xe002_64fc);
-        wr(dst.add(3), 0xe002_6774);
-        wr(dst.add(4), 0xe002_7368);
-        wr(dst.add(6), 480);
+    if dst.read_volatile() != 0xDE79_4800 {
+        wr(dst, 0xDE79_4800);
+        wr(dst.add(1), 0x005d_0092);
+        wr(dst.add(2), 0xe002_2700);
+        wr(dst.add(3), 0xe002_7368);
+        wr(dst.add(4), 0x0220_039c);
+        wr(dst.add(6), 296);
         wr(dst.add(7), 0);
     }
 
     stw(107, 0);
     let mut mism = 0u32;
-
-    // pre-reads (section 0)
-    stw(96, 213);
-    stw(101, 1);
-    let pre = [
-        0x7c08_f058u32,
-        0x7c08_f078,
-        0x7c08_f048,
-        0x7c08_f05c,
-        0x7c08_f070,
-        0x7c08_f074,
-        0x7c08_f014,
-        0x7001_3014,
-    ];
-    for (i, &a) in pre.iter().enumerate() {
-        stw(100, i as u32);
-        wr(dst.add(8 + i), (a as *const u32).read_volatile());
-    }
-
-    // readback-verified region dumper: (dst_off, src, words, section)
     macro_rules! dump {
         ($off:expr, $src:expr, $n:expr, $sec:expr) => {{
             stw(101, $sec);
@@ -1998,151 +1991,205 @@ pub unsafe extern "C" fn _start() -> ! {
             }
         }};
     }
+    macro_rules! rd {
+        ($off:expr, $addrs:expr, $sec:expr) => {{
+            stw(101, $sec);
+            for (i, &a) in $addrs.iter().enumerate() {
+                stw(100, i as u32);
+                wr(dst.add($off + i), (a as *const u32).read_volatile());
+            }
+        }};
+    }
 
-    // queue deep read (section 2)
-    stw(96, 214);
-    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
-    dump!(16, 0xe002_64fc, 64, 2);
-    // gp hook slots (section 3)
-    stw(96, 215);
-    let hooks = [
-        0x0220_039cu32, // API-2 handler slot
-        0x0220_03a0,    // API-3 handler slot
-        0x0220_0504,    // FIFO-writer slot
-        0x0220_051c,    // LISR-logger slot
-        0x0220_0670,    // notify slot (planted ROM no-op)
-        0x0220_0640,    // logger slot
-        0x0220_8548,    // notify ring base
-        0x0220_855c,    // notify ring idx
-    ];
+    // pre-reads (section 1)
+    stw(96, 233);
+    rd!(
+        8,
+        &[
+            0x7c08_f058u32,
+            0x7c08_f078,
+            0x7c08_f048,
+            0x7c08_f05c,
+            0x7c08_f070,
+            0x7c08_f074,
+            0x7c08_f014,
+            0x7001_3014,
+        ],
+        1
+    );
+
+    // live region dump 0xe0022700 (section 2)
+    stw(96, 234);
+    dump!(16, 0xe002_2700, 16, 2);
+
+    // slots + target choice (section 3)
+    stw(96, 235);
+    wr(0x8002_3090 as *mut u32, 0x400);
     stw(101, 3);
-    for (i, &a) in hooks.iter().enumerate() {
-        stw(100, i as u32);
-        wr(dst.add(80 + i), (a as *const u32).read_volatile());
+    let hook_raw = (0x0220_039c as *const u32).read_volatile();
+    wr(dst.add(32), hook_raw);
+    // runtime target choice: slot+2 iff its bytes compose the known
+    // intake prologue lui s2, 0xe0026 (0xe0026937)
+    let mut target = hook_raw;
+    if (0xe002_2700..0xe002_2800).contains(&hook_raw) {
+        let lo = ((hook_raw + 2) as *const u16).read_volatile() as u32;
+        let hi = ((hook_raw + 4) as *const u16).read_volatile() as u32;
+        if lo | (hi << 16) == 0xe002_6937 {
+            target = hook_raw + 2;
+        }
     }
-    // RX staging (section 4)
-    stw(96, 216);
-    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
-    dump!(88, 0xe002_6774, 68, 4);
-    // pool entries 0-4 (section 5)
-    stw(96, 217);
-    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
-    dump!(156, 0xe002_7368, 100, 5);
-    // SCIF/misc registers (section 6)
-    stw(96, 218);
-    stw(101, 6);
-    let regs = [
-        0x7c08_f048u32,
-        0x7c08_f054,
-        0x7c08_f058,
-        0x7c08_f05c,
-        0x7c08_f070,
-        0x7c08_f074,
-        0x7c08_f078,
-        0x7c08_f02c,
-        0x7c08_f014,
-        0x7c08_f044,
-        0x7c05_b150, // ctl_state
-        0x7001_3014, // peer power
-        0x7001_3064,
-        0xe002_64f8, // alloc counter
-        0xe002_64f4, // current counter
-        0xe002_4038, // init pointer slot
-    ];
-    for (i, &a) in regs.iter().enumerate() {
-        stw(100, i as u32);
-        wr(dst.add(256 + i), (a as *const u32).read_volatile());
-    }
+    wr(dst.add(33), target);
+    wr(dst.add(34), (0xe002_64fc as *const u32).read_volatile());
+    wr(
+        dst.add(35),
+        (0xe002_6504 as *const u32).read_volatile(), // queue + 8
+    );
+    wr(dst.add(36), (0x7c05_b150 as *const u32).read_volatile());
 
-    // plant the test message into pool entry 0 (section 7)
-    stw(96, 219);
-    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
+    // entry0 pre-plant (section 4) + staging pre (section 5)
+    stw(96, 236);
+    dump!(37, 0xe002_7368, 20, 4);
+    stw(96, 237);
+    dump!(57, 0xe002_6774, 68, 5);
+
+    // plant the test message (section 6)
+    stw(96, 238);
+    wr(0x8002_3090 as *mut u32, 0x400);
     let e0 = 0xe002_7368 as *mut u32;
     wr(e0, 0x0020_0001); // in_use=1, size=0x20
     wr(e0.add(1), 0); // w4=0
-    wr(e0.add(2), 2); // type=2 (wf_dispatch special path)
-    wr(e0.add(3), 0xCA51); // w12 marker
+    wr(e0.add(2), 2); // type=2
+    wr(e0.add(3), 0xCA51); // w12 marker (u16 at +12 = low halfword)
     for j in 4..20 {
         wr(e0.add(j), 0);
     }
-    // readback-verify the plant
-    stw(96, 220);
-    dump!(272, 0xe002_7368, 100, 7);
+    // post-plant readback (section 7) + counters
+    stw(96, 239);
+    dump!(125, 0xe002_7368, 20, 7);
+    rd!(145, &[0xe002_64f8u32, 0xe002_64f4], 7);
 
-    // settle + re-read: idle consumption check (section 8)
+    // ===== THE INTAKE CALL (section 8) =====
+    stw(96, 240);
+    wr(0x8002_3090 as *mut u32, 0x400);
+    unsafe {
+        core::arch::asm!(
+            "addi sp, sp, -64",
+            "sw ra, 0(sp)",
+            "sw gp, 4(sp)",
+            "sw s0, 8(sp)",
+            "sw s1, 12(sp)",
+            "sw s2, 16(sp)",
+            "sw s3, 20(sp)",
+            "sw s4, 24(sp)",
+            "sw s5, 28(sp)",
+            "sw s6, 32(sp)",
+            "sw s7, 36(sp)",
+            "sw s8, 40(sp)",
+            "sw s9, 44(sp)",
+            "sw s10, 48(sp)",
+            "sw s11, 52(sp)",
+            "lui t0, 0x2213",
+            "addi t0, t0, -0x800",
+            "mv gp, t0",
+            "mv a0, t2",
+            "jalr ra, t1, 0",
+            "lw gp, 4(sp)",
+            "lw ra, 0(sp)",
+            "lw s0, 8(sp)",
+            "lw s1, 12(sp)",
+            "lw s2, 16(sp)",
+            "lw s3, 20(sp)",
+            "lw s4, 24(sp)",
+            "lw s5, 28(sp)",
+            "lw s6, 32(sp)",
+            "lw s7, 36(sp)",
+            "lw s8, 40(sp)",
+            "lw s9, 44(sp)",
+            "lw s10, 48(sp)",
+            "lw s11, 52(sp)",
+            "addi sp, sp, 64",
+            in("t1") target,
+            in("t2") 0xe002_7368u32,
+            out("t0") _,
+            out("a0") _,
+        );
+    }
+    // the call returned (or trapped — st[8]/st[9] localizes a trap)
+    stw(96, 241);
+
+    // post-call entry0 (section 9) + queue (10) + staging (11)
+    dump!(147, 0xe002_7368, 20, 9);
+    stw(96, 242);
+    dump!(167, 0xe002_64fc, 16, 10);
+    stw(96, 243);
+    dump!(183, 0xe002_6774, 68, 11);
+
+    // post-call regs (section 12) + region after (13)
+    stw(96, 244);
+    rd!(
+        251,
+        &[
+            0xe002_64f8u32,
+            0xe002_64f4,
+            0x7c08_f058,
+            0x7c08_f078,
+            0x7c08_f070,
+            0x7c08_f074,
+            0x7c08_f05c,
+            0x0220_039c,
+        ],
+        12
+    );
+    stw(96, 245);
+    dump!(259, 0xe002_2700, 16, 13);
+
+    // settle + re-read (section 14)
     for _ in 0..(1 << 21) {
         core::hint::spin_loop();
     }
-    stw(96, 222);
-    stw(101, 8);
-    dump!(372, 0xe002_7368, 40, 8); // pool entries 0-1 again
-    let post = [
-        0xe002_64fcu32, // queue
-        0xe002_64f8,    // alloc counter
-        0x7c08_f058,    // TX word counter
-        0x7c08_f078,    // byte counter
-        0x7c08_f070,    // RX status A
-        0xe002_6774,    // staging w0
-        0xe002_64f4,    // current counter
-        0x7c08_f05c,    // status
-    ];
-    for (i, &a) in post.iter().enumerate() {
-        stw(100, i as u32);
-        wr(dst.add(412 + i), (a as *const u32).read_volatile());
-    }
+    stw(96, 246);
+    wr(0x8002_3090 as *mut u32, 0x400);
+    rd!(
+        275,
+        &[
+            0xe002_7368u32,
+            0xe002_736c,
+            0xe002_7370,
+            0xe002_7374,
+            0xe002_64f8,
+            0xe002_64f4,
+            0xe002_64fc,
+            0xe002_6774,
+        ],
+        14
+    );
 
-    // gentle portal write (fw89's 3-word frame) + post-reads (9)
-    stw(96, 223);
-    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
-    let frame = [0x0712_3444u32, 0, 0x28ea_0000];
-    for &w in &frame {
-        wr(0x7c08_f054 as *mut u32, w);
-    }
-    for _ in 0..(1 << 18) {
-        core::hint::spin_loop();
-    }
-    stw(96, 224);
-    stw(101, 9);
-    let post2 = [
-        0x7c08_f058u32,
-        0x7c08_f078,
-        0x7c08_f070,
-        0x7c08_f074,
-        0x7c08_f054,
-        0xe002_6774, // staging w0
-        0xe002_7368, // entry 0 w0 (planted msg still there?)
-        0xe002_64fc, // queue
-    ];
-    for (i, &a) in post2.iter().enumerate() {
-        stw(100, i as u32);
-        wr(dst.add(420 + i), (a as *const u32).read_volatile());
-    }
-    // second settle + post-read2 (10)
+    // settle2 + re-read2 (section 15)
     for _ in 0..(1 << 21) {
         core::hint::spin_loop();
     }
-    stw(96, 226);
-    let post3 = [
-        0x7c08_f058u32,
-        0x7c08_f078,
-        0x7c08_f070,
-        0xe002_6774,
-        0xe002_7368,
-        0xe002_64fc,
-        0xe002_64f8,
-        0x7c08_f05c,
-    ];
-    for (i, &a) in post3.iter().enumerate() {
-        stw(100, i as u32);
-        wr(dst.add(428 + i), (a as *const u32).read_volatile());
-    }
+    stw(96, 248);
+    rd!(
+        283,
+        &[
+            0xe002_7368u32,
+            0xe002_736c,
+            0xe002_7370,
+            0xe002_7374,
+            0xe002_64f8,
+            0xe002_64f4,
+            0xe002_64fc,
+            0xe002_6774,
+        ],
+        15
+    );
 
     stw(107, mism);
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4700);
-    stw(121, 0xDE79_4700);
-    stw(100, 480);
-    stw(96, 227);
+    wr(dst.add(5), 0xDE79_4800);
+    stw(121, 0xDE79_4800);
+    stw(100, 296);
+    stw(96, 250);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -2160,7 +2207,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0059);
+        stw(6, 0x2000_005a);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
