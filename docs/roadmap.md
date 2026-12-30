@@ -383,9 +383,13 @@ addresses, **queue state 1 sticks**, ring idx unchanged. The window
 capture engine, whose DMA writes IQ samples into the dump window**
 (static double-read proved no active writer; fw80's "MCU spray" theory
 retired). This is the IQ SDR opening: wm0 + silent init + capture
-trigger = first potential open-FW IQ path. fw83 disarms the engine
-post-call for a clean state dump (§8.17). The fw80 hardening (gp-timer
-pre-zero) derails the call — dropped in v77.
+trigger = first potential open-FW IQ path. **fw83 FIRED (2026-12-30):
+silent init FULLY verified** — queue state 1 stable, **ctl_state 2**
+(TX-engine gate open), all four hook slots = predicted, logger/notify/
+ptr untouched, capture disarm works (CR0 write OK post-init; the SCIF
+hardware-init hooks reset the notify ring — benign), zero traps (§8.18).
+**fw84 = first responder transaction**: manual queue slot + TX-engine
+call `0xe0020f04` + portal counter observation.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

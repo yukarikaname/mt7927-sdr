@@ -1354,6 +1354,15 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw83 (2026-12-30, FIRED): silent init fully verified (wm0
+  v78).** Post-call ICAP disarm (CR0=IDLE, write-safe post-init) kept
+  the dump clean: queue state 1 stable, **ctl_state 2** (TX-engine
+  gate), all four hook slots = predicted sec-1 addresses, logger/
+  notify/pointer untouched, notify ring reset by the hardware-init
+  hooks (benign), zero traps, wm0 alive. The SCIF protocol stack is
+  now callable as a library from open firmware; fw84 stages the first
+  responder transaction (manual slot + TX-engine call) (§8.18).
+
 - **fw81/fw82 (2026-12-30, FIRED): SILENT INIT WORKS (wm0 v76/v77).**
   fw81's hardening derailed the call (no return, no trap — gp-timer
   pre-zero suspect). fw82 (fw79's returning context + notify no-op

@@ -1028,3 +1028,43 @@ boot recipe) before the after-reads, so the dump lands clean; log CR0
 readbacks; keep the sentinel + boot counter (now DMA-free, st[93]
 becomes trustworthy); phase tags make a faulting CR0 write visible
 (st[96] stuck at "disarming" = 0x8002 writes gated post-init).
+
+
+### 8.18 fw83 RESULT: silent init fully verified — the SCIF responder foundation is live
+
+Fired 2026-12-30 (wm0 v78, `st[96]=135`, zero traps, clean vendor
+restore). The post-call disarm (`ICAP_CR0 = IDLE` — the write does NOT
+fault post-init, unlike reads) stopped the capture DMA before the
+after-reads, and the dump came back clean:
+
+| Item | Value | Verdict |
+|:--|:--|:--|
+| Hook slots after | `0xe00200b0 / 0xe002015e / 0xe0020182 / 0xe0022718` | all four predicted ✓ |
+| Queue state `0xe00264fc` | **1** (delayed re-read: still 1) | clean init ✓ |
+| Queue `+0x20` word | 2 | (wake_arg/idx region — benign) |
+| ctl_state `0x7c05b150` | **2** | the init helper's link-up write ✓ (TX-engine gate open) |
+| Logger slot | `0x0081b672` unchanged | no corruption ✓ |
+| Notify slot | `0x0080eb6e` (the no-op) | init left it ✓ |
+| Pointer slot `0xe0024038` | `0xe0027368` (our scratch) | init only reads it ✓ |
+| RX staging / tx counter | 0 / 0 | dormant, as designed ✓ |
+| Notify ring idx/base after | **0 / 0** (was 0x23 / `0x0220baf4`) | **the SCIF hardware-init hook chain (ROM `0x813dac` -> gp-0x1230c/...) RESETS the notify ring** — new knowledge, benign |
+| Window double-read (t, t+10 s) | identical | DMA stopped ✓ |
+
+Residual: the call-period DMA burst still landed its tail on four
+late-written words (`dst[50]`/`st[121]` = `0xe00279a8` = msg-pool END,
+`st[95]` = `0x003f003f` = the f040 value, `st[93]` = `0x100`) — the
+engine completed its fixed sample count during the call; everything
+read after the disarm is stable.
+
+**What this proves**: with the MCU dormant, wm0 can bring the patch
+SCIF subsystem fully up by calling `_scif_init_internal` — queue state
+1, ctl_state 2 (the TX engine's gate), all hook slots installed, RX
+staging clean. The SCIF protocol stack (enqueue → TX engine → FIFO
+portal → RX parser) is now callable as a library from open firmware.
+**fw84 plan (wm0 v79)**: the first responder transaction — manually
+write one queue slot (28 B layout decoded: pending/progress/header at
+slot+8), call the TX engine `0xe0020f04` (ctl_state==2 gate now
+satisfied), observe the portal counters (`0x7c08f058` word counter,
+`0x7c08f078` byte counter, `0x7c08f048` free space, `0x7c08f05c`
+status) and the slot's progress accumulation. Keep fw83's disarm and
+pre-sets; expect the same clean-dump behavior.
