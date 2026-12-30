@@ -375,8 +375,17 @@ post-call flow derails (st[96] stuck, no trap). Init also writes 2
 bytes through the uninitialized pointer at `0xe0024038`. **fw81 plan:
 silent init** — gp-0x12190 → ROM no-op `0x80eb6e`, `0xe0024038` →
 scratch, then api 0; expected clean state=1 + slots + wm0 alive
-(protocol.md §8.16). FW-1 strategy: drive the SCIF by calling patch
-functions as a library, MCU dormant.
+(protocol.md §8.16). **fw81/fw82 FIRED (2026-12-30): SILENT INIT
+WORKS** — fw82 (fw79's returning context + notify no-op + pointer
+scratch) returned cleanly: all four hook slots = predicted sec-1
+addresses, **queue state 1 sticks**, ring idx unchanged. The window
+"garbage" is reinterpreted: **the init chain re-triggers the ICAP
+capture engine, whose DMA writes IQ samples into the dump window**
+(static double-read proved no active writer; fw80's "MCU spray" theory
+retired). This is the IQ SDR opening: wm0 + silent init + capture
+trigger = first potential open-FW IQ path. fw83 disarms the engine
+post-call for a clean state dump (§8.17). The fw80 hardening (gp-timer
+pre-zero) derails the call — dropped in v77.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

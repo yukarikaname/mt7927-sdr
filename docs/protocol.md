@@ -980,3 +980,51 @@ call api 0 — expected: clean queue state 1, slots installed, no spray,
 wm0 fully alive through st[96]=115. With that baseline, the responder
 transactions (enqueue → TX engine → RX registers) can be driven by
 calling the patch functions directly, MCU dormant.
+
+
+### 8.17 fw81/fw82 RESULT: silent init WORKS — and the window "garbage" is the ICAP capture engine
+
+**fw81 (wm0 v76, silent pre-sets + fw80 hardening):** the call did not
+return (sentinel absent, st[96] stuck at "calling", no trap record)
+while the heartbeat ran — the fw80 hardening itself derails the call
+(the gp-timer pre-zero is the prime suspect: the RX-init installer
+writes zero timer handles, and a later timer op with handle 0 likely
+bus-hangs/resets without a trap record). The window's after-region
+held 0x3fcx3fxx-pattern data the call never wrote.
+
+**fw82 (wm0 v77 = fw79's returning context + the two silent pre-sets):**
+decisive success —
+
+- `st[96]=127` (done), **the call RETURNED**; slots after =
+  `e00200b0 / e002015e / e0020182 / e0022718` — **all four predicted
+  sec-1 addresses, exact**; queue state after = **1, clean**; ring idx
+  before = `0x23` (doorbell record count intact).
+- The window's after-region ([32..)) still held the 0x3fcx3fxx pattern,
+  but the **double host read 10 s apart was byte-identical (STATIC)** —
+  not an active writer. Reinterpretation: **the patch-init chain
+  re-triggers the ICAP capture engine, whose DMA writes IQ samples
+  (I/Q u16 pairs near mid-rail DC ≈ 0x3fc0-0x3fe9) into the capture
+  window region `0x00414000`** — the same region wm0 uses as its dump
+  channel. The engine ran to completion (fixed sample count) before the
+  host read, hence static. st[93]/st[95]/st[121] overwrites (0x100 /
+  0x003f003f / 0xe0027958 — the last identical in fw79 and fw82) are
+  the same DMA's collateral into the living-block page.
+- fw79's dst[28] "corruption" (done magic overwritten) and fw80's
+  "evolving spray" get the same explanation; the fw80 "MCU wake spray"
+  theory is retired (the notify record WAS enqueued in fw80, but no
+  evolving writer was ever demonstrated — the capture DMA explains all
+  the data).
+
+**Strategic consequence**: the init chain can TRIGGER the capture
+engine — the very mechanism the IQ SDR goal needs. wm0 + silent init +
+a deliberate capture trigger = the first potential open-FW IQ capture
+path (samples DMA into the window, host reads them via rawbar). The
+sample values seen so far are DC-near-mid-rail (idle RF path); gating
+the RF path properly is the follow-on.
+
+**fw83 plan (wm0 v78)**: after the call returns, immediately
+**disarm the engine** (`ICAP_CR0 = ICAP_IDLE`, 0x80023090 ← 0x400, the
+boot recipe) before the after-reads, so the dump lands clean; log CR0
+readbacks; keep the sentinel + boot counter (now DMA-free, st[93]
+becomes trustworthy); phase tags make a faulting CR0 write visible
+(st[96] stuck at "disarming" = 0x8002 writes gated post-init).

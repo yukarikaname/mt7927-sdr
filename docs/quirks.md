@@ -33,8 +33,21 @@
 
 ## Firmware image hazards
 
-- **The patch init NOTIFIES the MCU — the wake doorbell is the
-  gp-0x12190 ROM ring enqueuer (fw80, 2026-12-30).**
+- **The window "garbage" is the ICAP capture engine's DMA, not an MCU
+  spray (fw82 corrected the fw80 reading).** The patch-init chain
+  re-triggers the capture engine; its IQ-sample DMA (I/Q u16 pairs near
+  mid-rail DC, 0x3fc0-0x3fe9) overwrites the dump window region
+  `0x00414000` and collateral living-block words. The double host read
+  10 s apart was byte-identical — the engine ran to completion and
+  stopped. Disarm it post-call (`ICAP_CR0 = 0x400` IDLE) before
+  reading the dump.
+- **The gp-timer pre-zero derails the patch call (fw81 vs fw82).**
+  Zeroing gp-0xa574/78/7c (the RX-init installer's timer-handle
+  sources) makes the call never return (no trap record, heartbeat
+  alive — a silent bus-hang/reset); fw79/fw82's unhardened context
+  returns cleanly. Don't pre-zero those slots.
+- **The patch init NOTIFIES via the gp-0x12190 ROM ring enqueuer
+  (fw80, 2026-12-30).**
   `_scif_init_internal` calls gp-0x12190 (stock = ROM `0x81d412`, a
   12-byte-record ring writer using gp-0xa2b8 base `0x02208548` /
   gp-0xa2a4 idx / gp-0xa2bc flag) with (0x5014, 0x11111111) — the

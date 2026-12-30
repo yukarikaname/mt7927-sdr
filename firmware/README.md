@@ -1354,6 +1354,18 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw81/fw82 (2026-12-30, FIRED): SILENT INIT WORKS (wm0 v76/v77).**
+  fw81's hardening derailed the call (no return, no trap — gp-timer
+  pre-zero suspect). fw82 (fw79's returning context + notify no-op
+  `0x80eb6e` + pointer scratch `0xe0027368`): **call returned, all four
+  hook slots = predicted sec-1 addresses, queue state 1 clean, ring idx
+  unchanged**. The window's 0x3fcx3fxx pattern = **ICAP capture-engine
+  DMA samples (I/Q pairs near mid-rail DC) re-triggered by the init
+  chain** — static double-read proved it; fw80's "MCU spray" theory
+  retired. Strategic opening: init chain can trigger capture → wm0 +
+  silent init + capture trigger = first potential open-FW IQ path
+  (protocol.md §8.17).
+
 - **fw80 (2026-12-30, FIRED): hardened patch call (wm0 v75) — the
   init NOTIFIES the MCU.** wm0 survived (CR9 heartbeat trap removed,
   HB ~235/s), before-state pristine, but the call enqueued the wake
