@@ -1170,6 +1170,22 @@ reference-comparison table in `docs/roadmap.md`).
   (0x83xxxxx). Next: vendor-side register-window scan (fw65) +
   patch sec-1 RE.
 
+- **fw65 (2026-12-30): the vendor-side register-window scan — no
+  transport, only counters.** Read-only, vendor RUNNING: TOP_MISC_OFF/ON
+  (0x0b0000-0x0cffff), the CONN window (0x0e0000-0x0e0fff, incl.
+  MT_CONN_ON_MISC/FW_STATE), CONN_INFRA2 (0x0f0000-0x0fffff, the DIC
+  mailboxes/semaphores) — 50176 words pre/post across a rescan+ping
+  burst: **9 changed words, all free-running counters/status bits**
+  (0x0bef18, 0x0c1104, 0x0c6200-08, 0x0c6f18, 0x0e0a00/08, 0x0fea04).
+  No mailbox or handshake structure. Combined with fw51 (SYSRAM+pool
+  static) and fw62-64 (wm0 monitor static): the WM→patch command
+  transport is in none of the host-visible memory/register windows.
+  Remaining candidates: patch-private sec-1 (0xe0020000, 224 KiB,
+  undumped), deep-ULM2 state the patch READS (writes invisible to the
+  monitor), or an internal WM-alive gate. The two-fire ULM2 footprint
+  diff (wm0-after-wm0 vs wm0-after-vendor dumps of the same regions —
+  ULM2 survives warm resets) is the designed next probe.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
