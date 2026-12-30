@@ -1341,10 +1341,18 @@ reference-comparison table in `docs/roadmap.md`).
   21-slot/28-byte queue at `0xe00264fc`, and the state machine
   (`0xe00215ac`: states 2/3/6) + TX engine/callback flow (FIFO portal
   `0x7c08f054`, free-space `0x7c08f048[23:16]`, MCR workaround
-  `0x7c08e010`, ctl_state `0x7c05b150 == 2`). The RX parser at
-  `0xe0021800+` remains undumped (only its log strings are visible).
-  Next: dump the RX page and design the first SCIF TX experiment for a
-  later fire window.
+  `0x7c08e010`, ctl_state `0x7c05b150 == 2`). Init/hook flow also
+  decoded: feature dispatcher `0xe0020a9e` (api 0 =
+  `_scif_init_internal` `0xe002099c`, api 2 → gp-0x12464, api 3 →
+  gp-0x12460), gp hooks (gp-0x122fc → patch FIFO writer `0xe00200b0`,
+  gp-0x122e4 → LISR logger `0xe002015e`), and the three timer callbacks
+  (`0xe00264e4` idle, `0x4e8` tx/ack, `0x4ec` read state) dispatched by
+  `0xe0020c08`. **The patch init never runs under wm0** (fw71 B4 all
+  zero) — the silent SCIF link under wm0 is explained. The RX parser at
+  `0xe0021800+` remains undumped (only its log strings are visible);
+  `validate_rx()` in `scif.rs` models the header/CRC/seq checks. Next:
+  dump the RX page and design the first SCIF TX experiment for a later
+  fire window.
 
 - **fw72 (driver, 2026-12-30): vendor-mode gate + 6 GHz restored.**
   No wm0 image change: `mt7925_run_firmware` now branches on the RAM
