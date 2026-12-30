@@ -231,6 +231,55 @@ pub fn next_slot_index(idx: u8) -> u8 {
     (idx + 1) % SCIF_QUEUE_DEPTH
 }
 
+/// RX validation failures matching the sec-1 parser log strings
+/// (`invalid size of packet`, `checksum check fail`, `seq: exp/rel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifRxError {
+    /// Buffer shorter than [`SCIF_HDR_LEN`] or `len` field outside the
+    /// parser's accepted range (`invalid size of packet`).
+    BadSize,
+    /// Byte 0 is not [`SCIF_MAGIC`].
+    BadMagic,
+    /// Stored CRC does not match [`scif_crc16`] over bytes 0..12.
+    BadCrc,
+    /// Sequence mismatch; the parser compares against the expected RX
+    /// counter at `SCIF_OFF_RX_SEQ`.
+    BadSeq {
+        /// Expected sequence number.
+        expected: u16,
+        /// Sequence number carried by the header.
+        received: u16,
+    },
+}
+
+/// Validate and parse an inbound SCIF header the way the patch RX
+/// parser is expected to (strings at `0xe0021700-0xe00217ff`): size,
+/// magic, CRC over the first 12 bytes, then sequence vs the expected
+/// counter. The exact RX slot layout lives at `0xe0021800+` (not yet
+/// dumped), so this validates only the decoded wire header contract.
+pub fn validate_rx(buf: &[u8], expected_seq: u16) -> Result<ScifHeader, ScifRxError> {
+    if buf.len() < SCIF_HDR_LEN {
+        return Err(ScifRxError::BadSize);
+    }
+    if buf[0] != SCIF_MAGIC {
+        return Err(ScifRxError::BadMagic);
+    }
+    let hdr = ScifHeader::decode(buf).ok_or(ScifRxError::BadSize)?;
+    if hdr.len != SCIF_HDR_LEN_FIELD {
+        return Err(ScifRxError::BadSize);
+    }
+    if !scif_crc_valid(buf) {
+        return Err(ScifRxError::BadCrc);
+    }
+    if hdr.seq != expected_seq {
+        return Err(ScifRxError::BadSeq {
+            expected: expected_seq,
+            received: hdr.seq,
+        });
+    }
+    Ok(hdr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +345,29 @@ mod tests {
         b[0] = 0x43;
         assert!(ScifHeader::decode(&b).is_none());
         assert!(!scif_crc_valid(&b[..8]));
+    }
+
+    #[test]
+    fn rx_validation_paths() {
+        let b = ScifHeader::new(0x77, SCIF_APID_4 as u16, 0x12, 0, 0, 0).encode();
+        assert_eq!(validate_rx(&b, 0x12).unwrap().cmd, 4);
+        assert_eq!(validate_rx(&b[..8], 0x12), Err(ScifRxError::BadSize));
+        let mut bad = b;
+        bad[0] = 0;
+        assert_eq!(validate_rx(&bad, 0x12), Err(ScifRxError::BadMagic));
+        let mut bad = b;
+        bad[1] ^= 0x40;
+        assert_eq!(validate_rx(&bad, 0x12), Err(ScifRxError::BadCrc));
+        let mut bad = b;
+        bad[3] = 6; // len field != 7
+        assert_eq!(validate_rx(&bad, 0x12), Err(ScifRxError::BadSize));
+        assert_eq!(
+            validate_rx(&b, 0x13),
+            Err(ScifRxError::BadSeq {
+                expected: 0x13,
+                received: 0x12
+            })
+        );
     }
 
     #[test]

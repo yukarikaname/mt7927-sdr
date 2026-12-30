@@ -395,6 +395,16 @@ scif.rs`, spec in `docs/protocol.md` §8). Key facts:
 | TX callback | `0xe00211aa`: requires ctl_state `0x7c05b150 == 2`; logs cmd/seq i/t, completes when progress ≥ header_len+4, advances TX idx, pumps next |
 | RX parser | `0xe0021800+` not yet dumped; strings show Rx log, size checks, seq exp/rel, CRC fail, retry limit, `ignore cmd_wake` unless state 1/2, `dropping slp cmd` |
 
+Init/export hooks decoded too: feature API dispatcher `0xe0020a9e`
+(api 0 = `_scif_init_internal` `0xe002099c`, api 2 → gp-0x12464,
+api 3 → gp-0x12460), `_scif_init_internal` patches four gp slots
+(gp-0x122fc → `0xe00200b0` FIFO writer, gp-0x122e4 → `0xe002015e` LISR
+logger, plus the two feature handlers) and sets queue state 1; timers
+at `0xe00264e4` (idle), `0x4e8` (tx/ack), `0x4ec` (read state) are
+handled by `0xe0020c08`. **Under wm0 the patch init never runs** (B4
+snapshot all zero, gp slots still stock), which is why SCIF is silent
+under wm0 — FW-1 can call the init or drive the registers directly.
+
 Next: dump sec-1 `0xe0021800-0xe00224ff` and run a minimal SCIF TX
 experiment (register writes `0x7c08f014/044`, packet via FIFO, watch
 queue state/timers) in a later fire window.

@@ -226,9 +226,11 @@ not in the dumped page). Host-side codec:
 | `0x7c08f014` / `0x7c08f044` | `|= 0xff00` during wake setup |
 
 Wake setup (`api 1`) also asserts `(1<<30)` in `0x7c08f040` handling
-and starts the `cmd_wake` exchange (see 8.4). The FIFO write helper at
-ROM `0x813c6a` (trampoline at `0x813d84`) waits on the free-space
-field and pushes words to `0x7c08f054`.
+and starts the `cmd_wake` exchange (see 8.4). The gp-relative FIFO-write hook at `0x813d84` (gp-`0x122fc`) has
+stock ROM default `0x813c6a` and is redirected by patch init to the
+patch's own writer `0xe00200b0`; both read the free-space field at
+`0x7c08f048[23:16]` and push words to `0x7c08f054` (the patch writer
+uses a signed free-count at `0xe00264c0`).
 
 ### 8.2 Software queue at `0xe00264fc`
 
@@ -359,3 +361,49 @@ the checksum (`checksum check fail: real:`), enforces a retry limit
 The responder must expect the same 16-byte header/CRC format for
 inbound frames; exact RX slot layout remains a future dump target
 (`0xe0021800-0xe00224ff`).
+
+### 8.7 Init, feature API hooks, timers
+
+The patch exports one feature-API dispatcher at `0xe0020a9e`:
+`api 0` → `_scif_init_internal` (`0xe002099c`); `api 2` → gp-`0x12464`
+(default `0xe00201a0`) with arg `a1`; `api 3` → gp-`0x12460` (default
+`0xe0020182`); anything else logs `[W]%s(): invalid api:%d`.
+`_scif_init_internal` logs its name, installs four gp hooks and, only
+when queue state is 0, initializes the ring:
+
+| gp slot | Patched target | Role |
+|:--|:--|:--|
+| gp-`0x12460` | `0xe0020182` | feature api 3 handler (queues/logs reports, then returns) |
+| gp-`0x12464` | `0xe00201a0` | feature api 2 handler (takes arg) |
+| gp-`0x122fc` | `0xe00200b0` | SCIF FIFO writer (space `0x7c08f048[23:16]`, portal `0x7c08f054`) |
+| gp-`0x122e4` | `0xe002015e` | LISR logger: reads `0x7c08f02c` and `0x7c08f05c`, logs `[scif]lisr(): irqmsk 0x%x, 0x%x` |
+
+After init the queue is state 1, TX/RX indices 0, seq counters 0,
+`+0x274` zeroed, `0xe00264c8..0xe00264d7` zeroed, and
+`0x7c08f040 &= ~(1<<30)`. Under wm0 the patch init is not executed
+(fw71 snapshot B4 `0xe00264c0` all zero, gp slots still stock), which
+is why the SCIF link stays silent while the WM side is wm0. FW-1 can
+either call this init or speak the register protocol directly.
+
+Reset helpers: `0xe002048e` copies 14 u32 words from the pointer table
+at `0xe002256c` into `0xe0026480`, logging `(0x%x):0x%x, ` per word;
+`0xe0020530` is the reset state switch (`ctl_state == 4` logs
+`already resetting`; failure logs `unable to switch state, return
+state:%d`); `0xe002058c` logs its `%s()` name, cancels the three timers
+(handles at `0xe00264ec`/`0x4e8`/`0x4e4`) and resets the ring.
+`0xe0020dbc(idx)` clears a slot's pending/tick word (`slot+0x00`) and
+releases an optional payload descriptor (`slot+0x18`, zeroing its u16
+header word).
+
+The timer callback at `0xe0020c08` dispatches on the timer handle:
+
+| Handle | Log | Behavior |
+|:--|:--|:--|
+| `0xe00264ec` | `[%d]%s(): read sta:%d` | read-state/retry tick |
+| `0xe00264e8` | `[%d]%s(): tx/ack timeout sta:%d` | on FIFO not empty logs `Buffer busy:%d`; if `0x7c08f048[23:16] == 0` resets (`0xe002048e`) |
+| `0xe00264e4` | `[%d]%s(): idle timeout sta:%d` | re-arms timer via hook `0x81d412`, checks ctl_state 3/queue state 1 |
+
+The RX parser and its per-API dispatch live beyond the dumped sec-1
+page (`0xe0021800-0xe00224ff`); `validate_rx()` in
+`firmware/proto/src/scif.rs` implements the header validation those
+strings imply (size, magic, CRC over bytes 0..12, expected seq).
