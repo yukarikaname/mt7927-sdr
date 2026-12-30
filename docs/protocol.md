@@ -349,18 +349,82 @@ logs `[scif]Tx callback: cmd[%d] seq[%x] i/t[%x/%x]`, completes the
 slot when `progress >= header_len + 4`, advances TX index, and pumps
 the next slot. Alert `api 1`/`api 4` handling behaves the same way.
 
-### 8.6 RX expectations (code not yet dumped)
+### 8.6 RX parser (fw74 dump `0xe0021800-0xe00237ff`, decoded 2026-12-30)
 
-Strings at `0xe0021700-0xe00217ff` document the RX parser: it logs
-`[scif] Rx: time[0x%x] len[0x%x] cmd[0x%x] seq[0x%x] crc[0x%x]`, uses
-`invalid size of cmd. drop all.` / `invalid size of  packet. ignore.`,
-checks expected vs received seq (`seq: exp[0x%d] rel[0x%d]`), validates
-the checksum (`checksum check fail: real:`), enforces a retry limit
-(`[W] rx retry limit exceed!!`), rejects `cmd_wake` outside states 1/2
-(`ignore cmd_wake. sta:0x%x`), and logs `dropping slp cmd, stat:%d[, txEmpty:%d]`.
-The responder must expect the same 16-byte header/CRC format for
-inbound frames; exact RX slot layout remains a future dump target
-(`0xe0021800-0xe00224ff`).
+The fw74 fire (wm0 v69, readback-verified, 0 mismatches) dumped the RX
+page; artifacts: `build/fire/sec1_e0021800.bin` (+ `dump_fw74.txt` /
+`lb_fw74.txt`). Decoded structure:
+
+**Wire-level expectations (unchanged, strings at `0xe0021700-0xe00217ff`
+plus this page)**: the RX parser logs `[scif] Rx: time/len/cmd/seq/crc`,
+rejects bad sizes (`invalid size of packet`), checks `seq: exp/rel`,
+validates the checksum (`[scif][w]checksum fail: real:0x%x` at
+`0xe0021848`, plus a bare `checksum check fail` variant at `0xe0021828`),
+enforces a retry limit, rejects `cmd_wake` outside states 1/2, and logs
+`%s(), dropping: msg_size:%d` (`0xe0021808`), `DROPPING, bytes to drop:%d`
+(`0xe002186c`) and `current/total[%d/%d]` (`0xe0021888`).
+
+**RX staging buffer `0xe0026774` (0x110 B)** — sits immediately after the
+TX queue structure (which ends at `0xe0026773`):
+
+| Offset | Field | Evidence |
+|:--|:--|:--|
+| `+0x00` | u16 flag; `1` = packet ready | `0xe0021e38`: `lhu a5,0x774(a5)`; `bnec a5,#1` |
+| `+0x02` | u16 packet size (max 0x40) | written at `0xe0021b62` via `bfoz #15,#0` + `sh`; read at `0xe0021c5e` and `0xe00226c6` |
+| `+0x04` | packet body start | — |
+
+The parser main loop lives at `0xe0021900-0xe0021f73` (flag checks at
+`0xe002191a` / `0xe0021e38`, size write at `0xe0021b62`).
+
+**Message pool `0xe0027368`** — 20 entries × 0x50 B (end `0xe00279a8`).
+Allocation scan `0xe0022680`: walks entries testing the u16 in-use flag
+at `+0`, bumps the counter at `0xe00264f8+8` on allocation, returns 0
+when 19 entries are taken. `0xe00264f4+4` is the "current" counter
+logged by `current/total[%d/%d]`.
+
+**RX-side init `0xe00227fc`** — memsets the whole pool to 0, zeroes the
+u16 counter at `0xe00264f8`, then **`gp[-0x12464] = 0xe0022718`**: it
+REPOINTS the feature-API-2 handler slot (the one `_scif_init_internal`
+sets to `0xe00201a0`) to the message-intake handler. It then calls the
+hook installer `0xe0022636`.
+
+**Message intake `0xe0022718`** (feature API-2 handler under this init):
+queue state `== 5` → drop (`sh zero,0(a0)`, return 1; state 5 =
+"resetting", matching `[scif][w] message enqueue during resetting. drop.`
+at `0xe0021f74`); otherwise size-checks the message (u16 `+2` ≤ 0x40,
+word `+4` < 2 via helper `0xe00226c2`), logs `[W] pkt size %d, > %d`
+(`0xe00226e0`) / `[W] drop due to cache full:%d` (`0xe00226f8`), and
+bumps the pool counters.
+
+**Hook installer `0xe0022636`** — copies gp slots `[-0xa57c/-0xa578/
+-0xa574]` into the timer words `0xe00264e4/0xe00264e8/0xe00264ec`
+(the idle / tx-ack / read-state timers), then installs three 16-byte
+blocks at `0xe00225a4/0xe00225b4/0xe00225c4` (high-entropy data,
+varying in two bytes: `c7/87/47` + `e5/e4/e3` — role TBD, likely
+link sync/whitening templates) into gp slots `[-0x12578/-0x1257c/
+-0x12580]`.
+
+**`scif_uart_wf_dispatch_scif_msg` `0xe00225de`** — logs its own name
+via `%s(),%d`, reads the message word at `+8`; when it equals 2: reads
+u16 `+4` and u16 `+12`, clears u16 `+0`, calls `0xe002234a`; finally
+clears the RX staging buffer `0xe0026774` (0x110 B) in a loop.
+
+**Function-name table `0xe002248c-0xe0022560`** (debug/registration
+registry): `scif_uart_hif_dbg_handler`, `scif_uart_ccif_callback`,
+`scif_uart_close`, `scif_uart_scif_notify_msg_handler`,
+`scif_uart_scif_send_msg_handler`, `scif_uart_parse_next_packet`,
+`_scif_api_dispatcher_internal`, `scif_uart_timeout_handler`.
+
+**Register table `0xe002256c-0xe00225a0`** (13 absolute addresses,
+data): `0x7c08f070`, `0x7c08f074`, `0x7c08f078` (new — likely RX FIFO
+portal/status/control), `0x7c08f018` (new), `0x7c08f048` (TX free
+space), `0x7c08f02c` (irqmsk), `0x7c08f05c` (status), `0x7c08e068`,
+`0x7c08e06c` (new — MCR neighbours), `0x7c08e010` (MCR), `0x7c08f014`,
+`0x7c08f044` (wake registers).
+
+**Queue state machine extended**: states are now `{0 uninit, 1 init,
+2 wake-ready, 3 sleep-armed, 5 resetting, 6 ack-sent}` — state 5 makes
+the intake handler drop everything ("enqueue during resetting").
 
 ### 8.7 Init, feature API hooks, timers
 

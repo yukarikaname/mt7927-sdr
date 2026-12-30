@@ -1354,7 +1354,24 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
-- **fw74 (2026-12-30, offline-prepared, not yet fired): SCIF RX parser
+- **fw74 (2026-12-30, FIRED + decoded): SCIF RX parser dump (wm0 v69)
+  and the RX-side decode.** Fired after fixing the image pipeline (raw
+  ELF must be packed via `tools/build_fw_image.py` — first attempt made
+  the driver execute the ELF header; chip unharmed, clean vendor
+  restore). Retry (packed 2472 B): `st[96]=74`, `st[100]=0x800`,
+  `st[107]=0` mismatches, header `DE793100 00430069 E0021800 00000800`,
+  network restored, vendor `.xz` hashes intact. Decode (protocol.md
+  §8.6): RX staging buffer `0xe0026774` (u16 flag/size, 0x110 B), WF
+  message pool `0xe0027368` (20 x 0x50 B, scan `0xe0022680`), RX-side
+  init `0xe00227fc` repoints `gp-0x12464` (feature API-2) to message
+  intake `0xe0022718` which drops all in new queue state 5
+  ("resetting"), `scif_uart_wf_dispatch_scif_msg` `0xe00225de`, name
+  registry `0xe002248c-0xe0022560`, register table `0xe002256c-0xa0`
+  (RX FIFO family `0x7c08f070/074/078`, `0x7c08f018`, `0x7c08e068/06c`).
+  proto gained the RX-side constants; the host `ScifResponder` model
+  covers the TX side with 26 passing tests.
+
+- **fw74 (2026-12-30, offline-prepared, superseded): SCIF RX parser
   dump (wm0 v69).** Replaces the fw71 register-snapshot block with an
   8 KiB readback-verified dump of sec-1 `0xe0021800-0xe00237ff` (the
   RX half beyond the fw73 TX pages) to `0x00414000` (host `0x094000`,

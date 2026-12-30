@@ -31,6 +31,24 @@
   connectivity may not complete. No association starvation was observed at
   `CYC_PERIOD = 4096` with 6 kicks/240 s.
 
+## Firmware image hazards
+
+- **`wm0-fw0.bin` must be the PACKED region-table image, never the raw
+  ELF** (fw74, 2026-12-30). `cargo build --release` emits an ELF; the
+  bootable RAM image is `tools/build_fw_image.py --wm0 <ELF> --out
+  wm0-fw0.bin` (region 0 PLAIN+OVERRIDE @ `0x0091c000` + 16 B PDA
+  trailer, regions 1-5 NON_DL len=0, vendor 68 B marker). Firing the raw
+  ELF made the driver execute the ELF header as code: living block and
+  window read back power-on-random SRAM (all-nonzero high entropy), and
+  dmesg showed ~9 `WM Firmware Version: <empty>, Build Time: \x03` +
+  `Timeout for initializing firmware` retry cycles. The chip was unharmed
+  and the vendor restore was clean. Sanity check after any fire: the
+  packed v68 image is 2584 B (build timestamp embedded, so hashes differ
+  per build but the size is stable).
+- The packer embeds `time.strftime("%Y%m%d%H%M%S")` — image hashes are
+  never reproducible across builds; compare SIZES and structure, not
+  hashes, when verifying a rebuild.
+
 ## Gate and hook hazards
 
 - Entry-based gating needs the floor: `K_GATE = 10_000` fired the capture

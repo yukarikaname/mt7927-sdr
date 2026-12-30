@@ -93,6 +93,38 @@ pub const SCIF_STATE_SLEEP_ARMED: u32 = 3;
 /// SLP ack enqueued / TX advance state (API 4 sets state 6); the state
 /// step advances the TX index and pumps the TX engine.
 pub const SCIF_STATE_ACK_SENT: u32 = 6;
+/// Resetting state (fw74 RX decode): the message-intake handler at
+/// `0xe0022718` drops everything in this state ("message enqueue during
+/// resetting. drop.").
+pub const SCIF_STATE_RESETTING: u32 = 5;
+
+// ---------------------------------------------------------------------------
+// RX-side structures (fw74 dump 0xe0021800-0xe00237ff, docs/protocol.md §8.6)
+// ---------------------------------------------------------------------------
+
+/// RX staging buffer (0x110 B) immediately after the TX queue structure
+/// (which ends at SCIF_RAM_BASE + 0x277). u16 `+0` = ready flag (1 =
+/// packet ready), u16 `+2` = packet size (max 0x40), body from `+4`.
+pub const SCIF_RX_BUF: u32 = 0xe002_6774;
+/// RX staging buffer length in bytes.
+pub const SCIF_RX_BUF_LEN: usize = 0x110;
+/// Maximum RX packet size accepted by the intake size check (`0xe00226c6`).
+pub const SCIF_RX_MAX_SIZE: u16 = 0x40;
+/// WF message pool base: 20 entries x 0x50 B (end 0xe00279a8); u16 in-use
+/// flag at entry `+0`; allocation scan `0xe0022680`, clear `0xe00227fc`.
+pub const SCIF_MSG_POOL: u32 = 0xe002_7368;
+/// Message pool entry count (scan gives up at index 0x13).
+pub const SCIF_MSG_POOL_ENTRIES: u32 = 20;
+/// Message pool entry stride in bytes.
+pub const SCIF_MSG_ENTRY_STRIDE: u32 = 0x50;
+/// RX-side init (`0xe00227fc`): clears the pool, zeroes the counter word
+/// at `0xe00264f8`, and repoints the feature API-2 gp slot to the intake
+/// handler `0xe0022718`.
+pub const SCIF_RX_INIT_ADDR: u32 = 0xe002_27fc;
+/// Message-intake handler installed at gp-0x12464 by the RX-side init.
+pub const SCIF_MSG_INTAKE_ADDR: u32 = 0xe002_2718;
+/// WF-side SCIF message dispatcher (`scif_uart_wf_dispatch_scif_msg`).
+pub const SCIF_WF_DISPATCH_ADDR: u32 = 0xe002_25de;
 
 /// SCIF packet header (`docs/protocol.md` §8).
 ///
@@ -325,6 +357,21 @@ pub const SCIF_REG_PEER_POWER: u32 = 0x7001_3014;
 pub const SCIF_REG_WAKE_A: u32 = 0x7c08_f014;
 /// Second wake register (`|= 0xff00` during wake setup).
 pub const SCIF_REG_WAKE_B: u32 = 0x7c08_f044;
+
+/// Registers from the fw74 RX register table (`0xe002256c-0xe00225a0`),
+/// roles inferred (RX FIFO portal/status/control family).
+/// RX-family register 1 (table slot 0).
+pub const SCIF_REG_RX_A: u32 = 0x7c08_f070;
+/// RX-family register 2 (table slot 1).
+pub const SCIF_REG_RX_B: u32 = 0x7c08_f074;
+/// RX-family register 3 (table slot 2).
+pub const SCIF_REG_RX_C: u32 = 0x7c08_f078;
+/// RX-side control/irq register (table slot 3).
+pub const SCIF_REG_RX_CTL: u32 = 0x7c08_f018;
+/// MCR neighbour register 1 (table slot 7).
+pub const SCIF_REG_MCR_ALT_A: u32 = 0x7c08_e068;
+/// MCR neighbour register 2 (table slot 8).
+pub const SCIF_REG_MCR_ALT_B: u32 = 0x7c08_e06c;
 
 /// The four gp hooks installed by `_scif_init_internal`:
 /// `(gp-relative offset, patched target address)`.

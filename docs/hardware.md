@@ -405,8 +405,24 @@ handled by `0xe0020c08`. **Under wm0 the patch init never runs** (B4
 snapshot all zero, gp slots still stock), which is why SCIF is silent
 under wm0 — FW-1 can call the init or drive the registers directly.
 
-**fw74 addendum (2026-12-30) — RX parser dump prepared offline
-(not fired).** The fw73 TX decode leaves the RX parser at
+**fw74 addendum (2026-12-30) — RX parser dump: FIRED and decoded.**
+First attempt failed (raw ELF fired instead of the packed region-table
+image — see docs/quirks.md "Firmware image hazards"); the retry with
+`tools/build_fw_image.py` output (2472 B) succeeded: `st[96]=0x4a`
+(done), `st[100]=0x800` (all 2048 words), `st[107]=0` mismatches,
+header `DE793100 00430069 E0021800 00000800 0 0 0 DE793100`, both pages
+~100% nonzero; vendor `.xz` hashes intact and the network restored.
+Decode highlights (full spec in docs/protocol.md §8.6): RX staging
+buffer `0xe0026774` (0x110 B; u16 ready flag `+0`, u16 size `+2` max
+0x40), WF message pool `0xe0027368` (20 x 0x50 B), RX-side init
+`0xe00227fc` repoints the feature API-2 gp slot `gp-0x12464` to message
+intake `0xe0022718` (drops everything in queue state 5 = "resetting" —
+a NEW state machine state), `scif_uart_wf_dispatch_scif_msg` at
+`0xe00225de`, function-name registry at `0xe002248c-0xe0022560`, and a
+13-register SCIF table at `0xe002256c-0xe00225a0` revealing the RX FIFO
+family `0x7c08f070/074/078`, `0x7c08f018`, `0x7c08e068/06c`.
+
+(The original prepared-offline text follows for context.) The fw73 TX decode leaves the RX parser at
 `0xe0021800+` undumped. wm0 v69 (gen `0x20000043`) replaces the fw71
 snapshot block with a readback-verified dump of **`0xe0021800-
 0xe00237ff` (8 KiB, 2048 words)** to `0x00414000` (host `0x094000`,

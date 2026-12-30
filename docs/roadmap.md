@@ -312,8 +312,19 @@ and src/dst/msg outside the CRC), the custom CRC16 at `0xe0021318`
 spec: `docs/protocol.md` §8. RX parser `0xe0021800+` still needs a
 dump; FW-1 SCIF responder implementation is next once a fire window is
 allowed.
-**fw74 UPDATE (2026-12-30, offline-prepared, not fired) — SCIF RX
-parser dump staged.** wm0 v69 (`gen 0x20000043`) dumps sec-1
+**fw74 UPDATE (2026-12-30) — SCIF RX parser dump FIRED and decoded.**
+wm0 v69 dumped sec-1 `0xe0021800-0xe00237ff` readback-verified (0
+mismatches, `st[96]=74`, `st[100]=0x800`); first attempt failed on a
+raw-ELF fire (quirks: pack with `tools/build_fw_image.py`). Decoded
+(§8.6): RX staging buffer `0xe0026774` (flag/size/body), WF message pool
+`0xe0027368` (20x0x50), RX init `0xe00227fc` repoints feature API-2 to
+intake `0xe0022718`, new queue state 5 = "resetting" (drop-all),
+`wf_dispatch_scif_msg` `0xe00225de`, and the RX FIFO register family
+`0x7c08f070/074/078` + `0x7c08f018` + `0x7c08e068/06c` from the table at
+`0xe002256c`. Next: wire the intake/parser paths into the host model and
+stage the first SCIF TX experiment (§8.8 two-leg plan).
+
+(Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`
 (host `0x094000`, magic `0xDE793100`, `st[100]` progress,
 `st[107]` mismatch, `st[121]` done). This is the RX half the fw73 TX
