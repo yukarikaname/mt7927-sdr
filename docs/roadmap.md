@@ -440,10 +440,17 @@ attempted, args recorded via the new trap ring), but the responder's
 delivery leg sits BEHIND the monitor service boundary: vendor WM
 firmware implemented service a7=0 (MCU doorbell) in its own ecall
 handler; wm0 doesn't, so delivery-requiring paths block after 3
-failed retries (§8.27). Next: RE the vendor ecall-service semantics
-(sec-0 MCU dump + vendor RAM code) to emulate service a7=0 in wm0's
-handler, or find the delivery-free dispatcher branch (a5==0);
-alternatively pivot the IQ-capture effort to the host-side HIF path.
+failed retries (§8.27). **fw101/fw102 FIRED (2026-12-31): the vendor-service delegation
+works end-to-end** — the ROM trap-entry contract (save area
+0x022086AC/0x02208698, dispatch via [0x0220025C] -> trampoline
+0x80B93A -> sec-0 handler 0x901966 -> service 0x80E0CC) is mirrored
+by wm0's ecall path; the filtered delegation entered the real
+service, which then **blocked waiting for the dormant MCU's ACK** —
+the responder delivery leg ends at an MCU round-trip (§8.28). Next
+options: (a) a preemptive machine-timer probe to record the stuck PC
+inside the service (the IRQ record+resume path already exists),
+(b) animate the MCU peer (notify-ring wake), (c) pivot to the
+host-side HIF path for IQ capture.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

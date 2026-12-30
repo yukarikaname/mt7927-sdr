@@ -1354,6 +1354,16 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw101/fw102 (2026-12-31, FIRED): vendor-service delegation
+  (wm0 v96/v97).** The ROM trap entry 0x80AA00's contract (save area
+  0x022086AC + CSRs 0x02208698, dispatch [0x0220025C] -> ROM
+  trampoline 0x80B93A -> sec-0 handler 0x901966 -> service 0x80E0CC)
+  is mirrored by wm0's ecall path with a re-entrancy guard; the
+  pointer-filtered delegation ENTERED the real service, which blocks
+  waiting for the dormant MCU's ACK — the delivery leg ends at an
+  MCU round-trip (§8.28). The ROM is AndeStar V5 mixed — use
+  `tools/rom_disasm.py` (custom GP loads + EXEC.IT decode).
+
 - **fw97-fw100 (2026-12-31, FIRED): intake call chain autopsy (wm0
   v92-v95).** The call executes: 5 M-mode ecall services attempted
   (trap ring: epc 0x807092/0x8094a6, a0 = 1/0x80a0d8/hook-slot ×3 =

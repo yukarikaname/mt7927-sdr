@@ -1568,3 +1568,69 @@ fw97-99 — value signature: full-entry zeroing); the f078 byte counter
 persisted at 0x44000070 across fw99/fw100 (no portal writes in
 either — the +0x0C vs fw96's 0x64 remains unexplained; counter
 persists across fires per the known SCIF-register persistence).
+
+
+### 8.28 fw101/fw102 RESULT: the vendor-service delegation works — and the MCU-ACK boundary is real
+
+**Offline RE closed the handler chain first.** The ROM dump
+(`research/mt6639_rom_800000.bin`) + `tools/rom_disasm.py` (the ROM is
+**AndeStar V5 / RISC-V mixed** — the LBGP/LWGP/SWGP/addigp custom
+family and the EXEC.IT/UITB codense halfwords decode only with this
+tool) plus the fw57 live ULM2 dump gave the full trap-handler
+contract:
+
+- ROM trap entry **0x80AA00**: clears MIE, saves x1-x31 to ULM2
+  **0x022086AC** (offsets: t0@4, t1@8, t2@0xc, s0@0x10 ... ra@0x78,
+  gp@0x74, tp@0x70, sp@0x7c) and mstatus/mepc/mcause/mtval to
+  **0x02208698**, then dispatches via slot **[0x0220025C]** with
+  a0/a1 = trapped values, **a2-a5 = 0**, original t0/t1 in
+  registers; on return it restores everything and mrets.
+- **[0x0220025C] = 0x80B93A** (fw57 live) = a ROM **trampoline
+  stub**: `lwgp a6, [gp-0x12598]` + `c.jalr a6` -> **[0x02200268]
+  = 0x00901966** = the **sec-0 handler** (patch-MCU firmware, in
+  `research/mt6639_patch_mcu_dec.bin`).
+- The sec-0 handler (0x901966) runs the **ecall-a7=0 service**:
+  guard helper (ROM 0x81D4AE, lock slot [gp-0x124ac]=0x02200354,
+  live 0 = no-op), pointer helper (ROM 0x80DE1A), a 0x3c size check
+  with a 0x14-byte record copy, then the service proper (ROM
+  **0x80E0CC**): RMWs **[0x89050100]/[0x89050200]** (clear bit 1 —
+  the 0x89xxxxxx capture/debug space!), calls **[0x022003E4](1)** =
+  ROM 0x80D802, stores results to [gp-0xa474]=0x0220838C and
+  [gp-0xa110c...]=0x02200DF4, sets [0x02209E4C]=1, and **builds
+  byte records {0x20,0x23},{0x20,0x2D,0x20,...} at the 0x02209F85
+  area** — the MCU delivery/wake payload. The stock ROM API2/API3
+  handlers (0x80CEB0/8) are bare `c.li a0,0; c.jr ra` stubs.
+
+**fw101 (wm0 v96) — delegation proven, first-ecall fault.** The
+ecall path now mirrors the ROM entry's contract (full save-area
+writes, gp from the trapped context, jalr [0x0220025C], mepc fixup
+if the handler left it at the ecall, mie/sp restore) with a
+DELEGATING re-entrancy guard. Result: the service was ENTERED — but
+the first ecall (0x807092, **a0=1**, a service query, not a pointer)
+was delegated too: the sec-0 handler passed a0=1 to the pointer
+helper, which dereferenced it -> **LOAD ACCESS FAULT (cause 5) at
+0x80DE1C** -> nested trap -> park. (st[8]/st[9] recorded it.)
+
+**fw102 (wm0 v97) — the filter, and the final boundary.** Delegation
+only for pointer-like a0 (>= 0x00400000). Result: ecall#1 (a0=1)
+skipped cleanly; ecall#2 (0x8094a6, **a0=0x80a0d8**, a1=7,
+a3=0x02201ef0) **delegated — and the service call never returned**.
+No further traps (count stayed 2), st[96] frozen at 240, the window
+swept again (the service's 0x8905xxxx RMW re-arms the capture
+engine — the sweep signature returned). The service blocks
+internally: it delivers/wakes the MCU and **waits for the MCU's
+response — which never comes because the peer is dormant** (0x300
+otherOn but not answering, per the §8.26 loopback verdict).
+
+**The boundary, stated precisely**: the patch-side responder's
+delivery leg ends at an MCU round-trip. wm0 can now execute the real
+vendor service code (delegation works end-to-end), but no wm0-side
+trick completes a delivery without either (a) waking/animating the
+MCU peer, (b) faking the service's ACK wait (needs the wait-loop
+address — post-mortem requires a preemptive probe, e.g. a machine-
+timer IRQ recording the stuck PC via the existing IRQ record+resume
+path), or (c) pivoting to the host-side HIF path. The intake call
+chain itself is fully characterized: init -> tail poll -> target
+0xe002271a -> ecall#1 query (a0=1) -> dispatcher retry loop ->
+ecall#2..N delivery services (a0 = struct pointers, a3 = 0x02201ef0)
+-> MCU ACK wait.
