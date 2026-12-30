@@ -397,10 +397,15 @@ path / active writer / window DMA sweep) — **fw86 FIRED (2026-12-30): resolved
 capture-DMA disturbance.** Gentle delayed probing (3x reads per
 address, four checkpoints) is completely clean: queue=1 stable, slot
 store landed (mism=0), self-tests correct, done magic intact, zero
-traps. New finding: **the TX engine early-returned (f058=0 — no FIFO
-push)**; fw87 = offline RE of the engine's early-return checks +
-targeted precondition reads (ctl_state, TX idx, free space, lock)
-(§8.20).
+traps. fw87 then showed the engine main path HANGS on flow control
+(patch FIFO writer waits for free space with the peer dormant);
+fw88's block was reset by the hang-induced driver reload storm;
+**fw89 FIRED (2026-12-30): THE WM-DRIVEN SCIF TX PRIMITIVE IS
+LIVE** — direct portal write counted +12 bytes (f078 0x40→0x4c,
+magic latch 0x44), f058 0→4 (counting quirk), clean dump, zero traps
+(§8.21). Next: RX-side observation + the responder contract (who is
+the type-B port's peer, queue-free TX ring via the held-write
+flush).
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

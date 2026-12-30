@@ -1354,6 +1354,17 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw88/fw89 (2026-12-30, FIRED): the wm0-driven SCIF TX
+  primitive is LIVE (wm0 v83/v84).** fw87's engine main path hangs on
+  flow control (patch FIFO writer waits for free space, peer dormant);
+  its reload storm reset the SCIF block, which fw88 saw (writes held,
+  not counted) and fw89 saw recovered (vendor restore re-inits the
+  block; fw88's held bytes flushed late-counted: f078 52→64 + magic
+  latch). fw89's own 3-word direct portal write counted immediately:
+  **f078 +12 bytes, f058 0→4** (counting quirk), clean dump, zero
+  traps, wm0 alive. The direct portal write is the responder's TX
+  path; the engine's progress/timer layer stays parked (§8.21).
+
 - **fw86 (2026-12-30, FIRED): stability probe — CLEAN (wm0
   v81).** The fw84/85 garbage was a transient capture-DMA
   disturbance: gentle delayed probing at four checkpoints is perfectly

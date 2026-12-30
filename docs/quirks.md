@@ -33,6 +33,14 @@
 
 ## Firmware image hazards
 
+- **SCIF portal writes are HELD (not dropped) when the block's TX
+  path is disabled, and counters can lag a fire boundary (fw88/fw89).**
+  After a hang-induced driver reload storm zeroed the block (f048=0),
+  fw88's 3-word write was not counted in-fire; the vendor-fw restore
+  re-initialized the block and the held bytes flush-counted into the
+  next fire (f078 52→64 + magic latch). Check counter state across
+  fire boundaries before declaring a write lost. The word counter
+  (f058) can also over-count: +4 for a 3-word write (fw89).
 - **Tight immediate read bursts land in the capture-DMA disturbance
   window; gentle delayed probing is clean (fw86, 2026-12-30).** The
   fw84/85 post-init garbage (identical f32-range 0x3fcx3fxx across

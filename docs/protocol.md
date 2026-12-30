@@ -1169,3 +1169,55 @@ Note: fw86's ring idx read 0x23 (unchanged) where fw83's post-init
 read saw 0x0/0x0 — the hw-init hook chain's ring reset is
 non-deterministic or fw83's read landed in the disturbance window;
 re-verify in fw87.
+
+
+### 8.21 fw88/fw89 RESULT: the wm0-driven SCIF TX primitive is LIVE (counted frame on the wire)
+
+**fw88 (wm0 v83, direct portal write, no wake RMW):** the dump was
+completely clean (no sweep, double-read SAME, done magic intact, zero
+traps) and silent init fine (ctl=2, q=1, ring=0x23) — but the SCIF
+block had been **reset by fw87's hang-induced driver reload storm**
+(the quirks-documented 00020008/16 timeout -> "Loading firmware patch"
+cycles): f048/f070/f078 all read 0 (fw87's residual 0x44000034 gone).
+The 3-word portal write was NOT counted in-fire.
+
+**fw89 (wm0 v84, + wake RMW):** PRE showed a healthy block again —
+f048=0x10001000, wake registers already 0xff3f (the vendor-fw restore
+at the end of fw88 re-initialized the SCIF block; the wake RMW was a
+no-op), and **f078=0x44000040: fw88's held 12 bytes had been counted
+late (52 residual + 12) with the 0x44 magic latch set** — the writes
+were held while the block's TX path was disabled (f048=0) and flushed
+once the vendor restore re-enabled it. fw89's own 3-word write then
+counted immediately:
+
+| Counter | PRE | POST | Delta |
+|:--|:--|:--|:--|
+| `0x7c08f058` word counter | 0 | **4** | +4 for 3 words (counting quirk — see below) |
+| `0x7c08f078` [magic \| bytes] | `0x44000040` | **`0x4400004c`** | **+12 bytes = the frame** ✓ |
+
+Verdict v2 (f078+12) = 1, st[107] mirror = 0x2. v1 (f058+3) read 0 —
+a false negative from the over-strict expectation: the word counter
+moved +4 for a 3-word write (fw75/77 saw 1:1 on 4-word writes; the
++1 overhead quirk is unresolved — possibly a status/padding entry or
+a flush artifact of the held fw88 bytes).
+
+**Established facts:**
+
+1. **wm0 pushes real SCIF frames the hardware counts** — the TX
+   primitive is live (direct portal write, bypassing the engine).
+2. **The SCIF block can be in a TX-disabled state** (f048=0 after a
+   reload storm): writes are HELD (not dropped) and flush when the
+   block re-enables (vendor-fw boot does the re-init). Counters can
+   lag a fire boundary.
+3. The engine main path (fw87) still hangs on flow control — the
+   direct write is the responder's TX path for now; the engine's
+   value-add (progress/timers/completion callback) stays parked until
+   the peer drains or the MCR workaround path is exercised.
+4. Wake registers persisted 0xff3f across the fw88 reset (they are
+   outside the reset domain that zeroed f048/f070/f078).
+
+**Next:** RX-side observation (poll `0x7c08f070/078` + the RX FIFO
+hazard range after a write, looking for any loopback/peer activity),
+then the responder contract proper: what the peer of the type-B port
+actually is (dormant MCU vs external), and whether the held-write
+flush behavior can be leveraged for a queue-free TX ring.
