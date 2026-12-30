@@ -768,6 +768,20 @@
   CONN_INFRA DIC mailboxes/semaphores, TOP_MISC FW_STATE, or
   register-space mechanisms.
 
+- **Host writes to SYSRAM do not stick (fw66, 2026-12-30 — exp27
+  re-confirmed).** 60 rawbar `wr` writes to the probe mailbox
+  (0x084020, wr-allowlisted) never reached MCU 0x00404020 — wm0's
+  direct reads saw nothing. Any host→wm0 channel through SYSRAM is
+  dead; the exporter went WM-autonomous instead (fw67: ST signaling,
+  host polls only). The wr allowlist entry for 0x084020-0x08403f is
+  legacy — writes there are accepted by the module but do not land.
+- **The grant freeze shapes the exporter protocol (fw67).** Granted
+  window banks freeze host reads AND drop wm0 stores; the ping-pong
+  exporter therefore releases the grant before its ST writes, and the
+  ~4 ms pass spin doubles as the host-read gap (frozen-skips = 0 in
+  the validation run). Region k=3+ clobbers the living block (fw14
+  rule) — k=0/1/2 only.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

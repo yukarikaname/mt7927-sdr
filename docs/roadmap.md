@@ -87,10 +87,13 @@ whole WiFi MAC/PHY.
    path is the patch's internal forwarding (WM→patch→RX6), not
    MCU_DMA0**. Unlike MT7996 (w1700k measured TX0→RX0 at 1.4 GB/s),
    MT6639's MCU_DMA0 TX rings have no host delivery route. Remaining
-   export routes: (a) host-side rawbar polling of the ICAP window
-   (works today — every fire's k=0 capture; rate-limited, not
-   streaming), (b) dynamic RE of the WM→patch event interface (the
-   vendor's real path; FW-1-adjacent cost). Also blocked: any
+   export routes: (a) host-side rawbar polling of the ICAP window —
+   **PROTOTYPE WORKING (fw67, 2026-12-30): the ping-pong
+   triple-buffer exporter streams ~200 chunks/s ≈ 0.8 MB/s under wm0
+   (lossless counter+region protocol, zero frozen reads); content =
+   DC-idle markers until tuning unlocks live RF; k=2-region spare-bit
+   anomaly banked)**, (b) dynamic RE of the WM→patch event interface
+   (the vendor's real path; FW-1-adjacent cost). Also blocked: any
    ifup-dependent refill — the probe loops on a 0x2002d timeout
    under wm0, the netdev never reaches "ready". **(fw59–fw61e UPDATE:
    fully resolved — the driver-side hooks tolerate the whole

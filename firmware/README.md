@@ -1186,6 +1186,34 @@ reference-comparison table in `docs/roadmap.md`).
   diff (wm0-after-wm0 vs wm0-after-vendor dumps of the same regions —
   ULM2 survives warm resets) is the designed next probe.
 
+- **fw66–fw67 (2026-12-30): the export fallback prototype WORKS —
+  the ping-pong triple-buffer exporter streams ~0.8 MB/s under wm0;
+  the mailbox handshake died at the root (host SYSRAM writes do not
+  stick).** fw66 built the mailbox design (host writes a request
+  counter to the probe mailbox 0x00404020, wm0 captures + acks
+  0x00404024) — **all 60 chunks timed out: wm0 never saw a single
+  write**. Root cause: host writes to SYSRAM do not stick (exp27's
+  "the window is read-only on the write side", re-confirmed — the
+  module docs even reserve a dead test slot for exactly this
+  question). fw67 (v64) went WM-autonomous instead: one bounded
+  capture per heartbeat pass, the three proven 4 KiB regions cycling
+  k=0→1→2→0 (all below the living block — the fw14 k=3+ rule), the
+  per-chunk grant dance (GRANT_B held for the engine, released for
+  the host — granted banks freeze host reads AND drop wm0 stores, so
+  the ST signals land after release), ST signaling (st[110] counter,
+  st[113] region). The host polls st[110] and reads region k at
+  0x094000 + k*0x1000; the ~4 ms pass spin is the host-read gap.
+  **Result: ~200 chunks/s ≈ 0.8 MB/s sustained (counter 4090→4831
+  in 3.6 s; 4090 chunks in the first 22 s), frozen-skips = 0, all
+  completion flags ok=1.** Content: DC-idle-marker class (mean I/Q
+  ≈ -47/-63, the known pedestal — live RF still awaits tuning);
+  chunks 1-2 (k=0/1) carry clean 14-bit IQ packing (zero dirty spare
+  bits), **chunk 3 (k=2) shows 498/1024 words with spare-bit garbage
+  — a k=2-region content anomaly banked for follow-up** (stale
+  fw14-25-era gain-capture residue or the CR9=0x7fc coverage). The
+  prototype proves the plumbing: capture → region → host read → IQ
+  decode, lossless (counter+region protocol), at a measured rate.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):
