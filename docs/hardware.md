@@ -472,3 +472,10 @@ RW. `0x7c08f078` = [magic latch `0x44` | cumulative TX byte counter]
 (+16 per frame across fires; a `0x45`-magic frame did not update the
 latch). `0x58/d8` = per-boot TX counter. **Patch SRAM is fresh every
 boot while SCIF registers persist** — re-init the queue each fire.
+**fw78 RESULT (fired 2026-12-30):** init/irqmsk/bit30 legs = 0 diffs,
+TX leg = the usual 4 (word counter 0→4, byte counter 36→52). The
+`0x7c08f050-57` hazard range reads clean (`0x55` = `0x4441` hard
+constant = the `0x64` tag); irqmsk is RW; `0x7c08f040` bit30 is RO.
+Nothing consumes TX without patch code running — FW-1's path is
+calling patch functions directly (gp-base question open; next RE: the
+three live ULM2 handlers in the sec-0 dump).

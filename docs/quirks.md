@@ -57,6 +57,17 @@
   high-byte `0x44` magic latch was NOT updated by a `0x45`-magic frame.
   `0x7c08f058/d8` is a per-boot TX counter (4 words → 4; fw76's 12
   unexplained).
+- **The `0x7c08f050-0x57` "hazard range" is read-safe after all
+  (fw78).** Two identical rounds: all zeros except `0x7c08f055` =
+  `0x00004441`, a hard constant also seen at `0x7c08f064` (stable
+  across every fire since fw75 — likely a "DA" die/ID tag). The fw71
+  skip was over-cautious for reads; writes to `0x54` (TX portal) remain
+  the only proven side-effecting access.
+- **`irqmsk 0x7c08f02c` is plain RW (fw78)** — wm0 can enable SCIF
+  interrupts (bit meanings unknown). **`0x7c08f040` bit 30 is NOT
+  settable (fw78)** — the fw73 "assert bit30" wake step does not apply
+  in this state; the writable wake sequence is 0x14/044 `|= 0xff00` +
+  0x5c `&= ~0x20`.
 - **TX bytes reach RX-side status latches (fw76).** After the 4-word
   portal write, `0x7c08f058/d8` latched `0x0c` (= the 12-byte SCIF
   header length) and `0x7c08f078/f8` became `0x44000014` (`0x44` = the

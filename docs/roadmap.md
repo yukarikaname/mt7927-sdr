@@ -350,9 +350,15 @@ stage computes CRC16 over the RX buffer's first 12 bytes (TX-symmetric)
 and sets the `0xe0026774` staging flag on match; the fw56 ULM2 dump
 shows a mixed WM+MCU pointer table registering sec-1 functions
 (`0xe0022ab4` = 3-arg handler) — the WM-side dispatch-into-MCU
-mechanism exists. Next RE: the table's writer + caller of
-ccif_callback; then the fw78 trust-the-MCU experiment (irqmsk + RX FIFO
-feed).
+mechanism exists. **fw78 FIRED (2026-12-30):** init/irqmsk/bit30 legs
+produced 0 diffs; TX leg = word counter 0→4 + byte counter 36→52.
+Hazard range `0x7c08f050-57` reads clean (`0x55`=`0x4441` constant
+tag); irqmsk RW; `f040` bit30 RO; nothing consumes TX without patch
+code running. **FW-1 reframe**: the ULM2 mixed table implies patch code
+is CALLED (shared address space), not woken — wm0 can call patch
+functions directly once the gp base convention is known. Next RE: the
+three live ULM2 handlers (`0x00901da4/0x00901280/0x00901f0e`) in the
+decrypted sec-0 dump for the gp setup/call convention.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

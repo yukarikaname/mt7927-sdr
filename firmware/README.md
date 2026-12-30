@@ -1354,6 +1354,13 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw78 (2026-12-30, FIRED): trust-the-MCU probe (wm0 v73).** Five
+  legs, 0 mismatches: init/irqmsk/bit30 = 0 diffs; TX = word counter
+  0→4 + byte counter 36→52. Hazard range `0x7c08f050-57` read-safe
+  (`0x55`=`0x4441` constant); irqmsk RW; `f040` bit30 RO; nothing
+  consumes TX without patch code — FW-1 reframe: call patch functions
+  directly (gp-base question open) (protocol.md §8.13).
+
 - **fw78-prep (2026-12-30, offline): RX pipeline + link lifecycle
   decoded (§8.12).** `ccif_callback` (`0xe0020ae6`) identified as the
   SCIF init trigger wm0 never fires (ctl_state 2 → queue state=1);

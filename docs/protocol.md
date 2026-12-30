@@ -789,3 +789,45 @@ feed path (the `0x7c08f050-0x57` read-hazard range); (d) `irqmsk
 0x7c08f02c` reads 0 in every snapshot — interrupt enable is part of
 the missing init; (e) undumped sec-1 pages holding `0xe002902e/
 0xe002904c/0xe002a140`.
+
+
+### 8.13 fw78 trust-the-MCU probe (FIRED 2026-12-30, wm0 v73, 0 mismatches)
+
+Five legs with 72-word snapshots (f000 block + misc 8) between each;
+per-leg diffs: **S0→S1 (init) = 0, S1→S2 (irqmsk) = 0, S2→S3 (bit30)
+= 0, S3→S4 (tx) = 4**. Results:
+
+1. **The hazard range `0x7c08f050-0x57` is read-safe** (two identical
+   rounds): `0x50-0x54, 0x56, 0x57` read 0; **`0x7c08f055` = `0x00004441`
+   — a hard constant** (same value at type-B `+0x24` = `0x7c08f064`,
+   stable across every fire since fw75; likely a die/ID tag, `0x44 0x41`
+   = "DA"). No loopback residue sits in the RX FIFO.
+2. **irqmsk (`0x7c08f02c`) is plain RW** — write 1 read back 1 (then
+   restored to 0). SCIF interrupts CAN be enabled by wm0; the bit
+   meanings remain unknown (all snapshots read 0 — the patch's real
+   init would set them).
+3. **`0x7c08f040` bit 30 is NOT settable** — wrote `0x403f003f`, read
+   back `0x003f003f`. The fw73-decoded "assert bit 30 during wake
+   setup" does not apply in this register state (RO or conditionally
+   writable); fw75-77's wake RMWs (0x14/044/05c) were the complete
+   writable wake sequence.
+4. **TX behavior unchanged under every state tried**: the per-boot word
+   counter (`0x58/0xd8`) went 0→4 and the cumulative byte counter
+   (`0x78/0xf8` low byte) 36→52 (+16 = the frame), magic latch stayed
+   `0x44`.
+5. **Nothing consumes the TX without the patch code running**: RX
+   staging buffer `0xe0026774` stayed 0, the queue never moved on its
+   own. Portal writes alone do not wake any consumer.
+
+**Reframe for FW-1**: the fw56 ULM2 mixed pointer table (WM `0x009xxxxx`
++ MCU sec-1 `0xe002xxxx` entries, §8.12) plus the single address space
+suggest the "patch MCU" code is CALLED (not a separate halted core
+waiting on SCIF IRQs) — the vendor WM invokes `ccif_callback`/dispatcher
+functions directly. If so, wm0 does not need to "wake" anything: it can
+**call the patch functions itself** — the open question is the gp base
+the patch code expects for its `lwgp/swgp` hook slots (gp-0x121c0
+logger, gp-0x122fc FIFO writer, gp-0x12460/64 API handlers, gp-0x12578-c/d
+RX hooks). Next RE target: the three live ULM2 IRQ handlers
+(`0x00901da4/0x00901280/0x00901f0e`, inside the decrypted sec-0 dump
+`research/mt6639_patch_mcu_dec.bin`) — they call into sec-1 and should
+reveal the gp setup/call convention.
