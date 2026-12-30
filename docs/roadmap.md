@@ -135,7 +135,11 @@ whole WiFi MAC/PHY.
    cannot be applied on MT6639 until the field is understood, and
    40/80/160 MHz need a BW-capable AP: the lab sees only one 2.4 GHz
    20 MHz AP (XR1710G-2G, ch11). 5/6 GHz bands and 6 GHz regulatory
-   config remain untested for the same reason.
+   config remain untested for the SDR path for the same reason — the
+   fw72 driver fix restored Wi-Fi 6 GHz association (vendor WM, Band 4,
+   lab 6G AP up at 6595 MHz/320 MHz), but ICAP content/tuning does not
+   gain 6 GHz support from that; it stays blocked behind FW-1 (items 1
+   and 4).
 
 ## Reference comparison (mt7922-sdr, w1700k-sdr)
 
@@ -290,6 +294,17 @@ packets (fw23's boot MSIP = the signal half). Next (fw71): wm0 SCIF
 register snapshots ×3 bracketing the driver storm — prove WM-core
 readability of 0x7c08e/f000 + capture the patch's SCIF state when
 the WM side stays silent.
+**fw71 UPDATE (2026-12-30) — SCIF snapshots: WM-core readability
+PROVEN, state static under wm0.** Five blocks (0x7c08f000 / 0x7c08e000
+/ 0x7c05b100 / 0x70013000 / 0xe00264c0) snapshotted ×3: no hang,
+mismatch=0, S1/S2/S3 word-identical (0 changes) — the patch's SCIF
+state does not advance/time out while the WM side is silent.
+0x70013014 = 0x300 (bit9 "otherOn" set); 0x7c08f000 block is two
+identical 32-word mirror copies; 0xe00264c0 block all zero.
+**fw72 UPDATE (2026-12-30) — vendor-mode driver gate restores 6 GHz
+Wi-Fi (Band 4, 50 channels; lab 6 GHz association verified), but NOT
+the IQ SDR path: 6 GHz IQ capture still requires FW-1/tuning (items 1
+and 4); the vendor association does not tune the ICAP tap.**
 Deeper RFINTF exploration w1700k-guided, and the WFDMA export path),
 **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std

@@ -1300,6 +1300,46 @@ reference-comparison table in `docs/roadmap.md`).
   WM-core readability of 0x7c08e/f000 and capture the patch's SCIF
   state (idle/timeout/reset behavior when the WM side stays silent).
 
+- **fw71 (2026-12-30): SCIF snapshots — WM-core readability PROVEN,
+  SCIF state static under wm0.** v68 snapshots five blocks three
+  times (S1 after 1<<24, S2/S3 after 1<<25 each): B0 0x7c08f000 64w
+  (skip 0x50–0x5c = RX-pop/TX-portal read hazard, placeholder
+  0xDE7900xx), B1 0x7c08e000 64w, B2 0x7c05b100 64w, B3 0x70013000
+  32w, B4 0xe00264c0 32w; 256w/snapshot + 8-word header at 0x414000
+  (host 0x94000, magic 0xDE793000, gen 0x420068, mismatch=0,
+  st[96]=74, st[100]=4). **No hang, mism=0 — the WM core reads the
+  SCIF blocks cleanly; S1/S2/S3 are word-for-word identical (0
+  changes across 256 words), so the patch's SCIF state does not
+  advance/time out while the WM side stays silent.**
+  - B0 0x7c08f000: **two identical 32-word mirror copies**
+    (0x7c08f000–0x7c08f07c == 0x7c08f080–0x7c08f0fc); 30 nonzero
+    words, e.g. +0x00=0x34, +0x04=1, +0x10=0x3f003f, +0x18=0x10001000,
+    +0x34=0x401, +0x64=0x4441, +0x70=0x00ff00ff.
+  - B1 0x7c08e000: 16 nonzero (+0x08=0xc1, +0x0c=3, +0x14=0x60,
+    +0x18=0xc0, +0x1c=0x5f, +0x24=3, +0x28=0x37, +0x2c=0x1b,
+    +0x38=0xd, +0x3c=0xf, +0x40=0xdb, +0x44=1, +0x50=0x14,
+    +0x54=0x55, +0x5c=0xf7, +0x60=3).
+  - B2 0x7c05b100: 11 nonzero (+0x04=0x30, +0x08=1, +0x20=0x15,
+    +0x28=0x40404005, +0x2c=0x404040, +0x30=0x40, +0x38=0x3e360000,
+    +0x44=0xc1100133, +0x48=0x101, +0x58=+0x5c=0x000a000b);
+    ctl_state 0x7c05b150 = 0.
+  - B3 0x70013000: 0x70013000=1, +0x10=0x74080800,
+    **0x70013014=0x300 (bit9 "otherOn" SET)**, +0x24=0x94db,
+    +0x30=1. B4 0xe00264c0 block = all zero (the patch's local
+    SCIF state word 0xe00264fc = 0). Next: decode the SCIF state
+    machine/RX path from the already-dumped sec-1 pages, then design
+    the TX experiment — still offline until the next fire window.
+
+- **fw72 (driver, 2026-12-30): vendor-mode gate + 6 GHz restored.**
+  No wm0 image change: `mt7925_run_firmware` now branches on the RAM
+  trailer `fw_ver` — `___wm` keeps the synthetic NIC_CAPA/CLC-skip/
+  fw-log-skip path, vendor takes stock NIC_CAPA → CLC → fw_log.
+  Vendor mode regains Band 4 / 50 6 GHz channels, real MAC, CLC table;
+  lab 6 GHz Wi-Fi association verified (6595 MHz, 320 MHz EHT, itx).
+  **This is Wi-Fi connectivity only — the IQ SDR path is still
+  untuned/no 6 GHz IQ (ICAP follows association, FW-1 blocks live RF).**
+  Details: `kernel/mt7925e-wm0/README.md` §fw72.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

@@ -419,6 +419,13 @@
 //! (0xe0030800 / 0xe0020800 / 0xe0020000) readback-verified to
 //! 0x00414000 (magic 0xDE792F00) — the FW-1 SERVICE command-location
 //! RE step.
+//! v68 (fw71): fw70 identified sec-1 = the SCIF UART feature — the
+//! WM<->patch transport is a serial FIFO link in register space
+//! (0x7c08f054 TX portal, 0x7c08f02c irqmsk, 0x7c08f05c status,
+//! 0x7c08e010 MCR, 0x7c05b150 ctl_state, 0x70013014 bit9 "otherOn").
+//! v68 snapshots five SCIF blocks three times (mid-storm / post-storm
+//! / idle) to prove WM-core readability and capture the patch's SCIF
+//! state with the WM side silent.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -631,10 +638,10 @@ const MB: u32 = 0x0040_83c0;
 ///   st[222..477] ULM2 page metrics: 0x02200000 + n*0x1000, same
 ///          encoding (st[222+0x6c] = the 0x0226c000 ring cluster —
 ///          the calibration page)
-/// v67 (fw70) reuses: st[107] = dump mismatch count, st[121] = dump
-///          magic 0xDE792F00; the dump lands at 0x00414000 (host
-///          0x094000, 3080 words: 8-word header + 3 x 1024 = pages
-///          0xe0030800 / 0xe0020800 / 0xe0020000).
+/// v68 (fw71) reuses: st[96] = 70+snapshot, st[100] = block index
+///          (hang localization), st[107] = mismatch count, st[121] =
+///          snapshot magic 0xDE793000; the snapshots land at
+///          0x00414000 (host 0x094000, 8-word header + 3 x 256).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1133,7 +1140,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0041); // generation v44 (fw70)
+    stw(6, 0x2000_0042); // generation v45 (fw71)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1457,47 +1464,71 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw70 (v67): the sec-1 hit-window dump. fw69's scanner found
-    // the ONLY ULM2-base lui in either patch section at 0xe0030b3c
-    // (sec-1 code touching ULM2 0x02200xxx = the prime FW-1
-    // command-path candidate) + 27 self-referential lui 0xe0020/
-    // 0xe0021 (dense 12-byte cluster 0xe00209d4+). v67 dumps the
-    // three hit windows — 0xe0030800 (the ULM2 ref, FIRST: the
-    // valuable page; a bus hang there leaves st[96]=70 = itself a
-    // finding), 0xe0020800 (the dense cluster + 13 hits), 0xe0020000
-    // (the section head, 9 hits) — readback-verified into 0x00414000
-    // (host 0x094000, 3080 words, magic 0xDE792F00). Progress: 70
-    // delay, 71/72/73 pages, 74 done; st[107] = mismatch count;
-    // dst[7] = done magic.
-    for _ in 0..(1 << 25) {
-        core::hint::spin_loop();
-    }
-    stw(96, 70);
+    // --- fw71 (v68): the SCIF register snapshots. fw70 identified
+    // sec-1 as the SCIF UART feature (sys_patch_common_scif_uart.c):
+    // the WM<->patch command transport is a serial FIFO link in
+    // register space — 0x7c08f02c irqmsk / 0x7c08f054 TX portal /
+    // 0x7c08f05c status / 0x7c08e010 MCR / 0x7c05b150 ctl_state /
+    // 0x70013014 bit9 "otherOn". v68 snapshots five blocks three
+    // times (S1 after a short delay = mid-storm, S2/S3 later =
+    // post-storm + idle): B0 0x7c08f000+0..63 (SKIP 0x50-0x57:
+    // RX-FIFO-pop / TX-portal read hazard — placeholder 0xDE7900xx
+    // marks the skip), B1 0x7c08e000+0..63, B2 0x7c05b100+0..63,
+    // B3 0x70013000+0..31, B4 0xe00264c0+0..31. 256 words per
+    // snapshot x3 = 768 + 8 header at 0x00414000 (host 0x094000,
+    // magic 0xDE793000). Progress: st[96] = 70+snap, st[100] =
+    // block index (a hang localizes to snapshot+block), st[107] =
+    // mismatch count (updated per snapshot).
+    const SNAP_BLOCKS: [(u32, u32); 5] = [
+        (0x7c08_f000, 64),
+        (0x7c08_e000, 64),
+        (0x7c05_b100, 64),
+        (0x7001_3000, 32),
+        (0xe002_64c0, 32),
+    ];
+    const BOFF: [usize; 5] = [0, 64, 128, 192, 224];
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_2F00); // dump magic
-    wr(dst.add(1), 0x0041_0067); // gen marker (v67/fw70)
-    wr(dst.add(2), 0xe003_0800);
-    wr(dst.add(3), 0xe002_0800);
-    wr(dst.add(4), 0xe002_0000);
-    wr(dst.add(5), 0);
-    wr(dst.add(6), 0);
+    wr(dst, 0xDE79_3000); // snapshot magic
+    wr(dst.add(1), 0x0042_0068); // gen marker (v68/fw71)
+    wr(dst.add(2), SNAP_BLOCKS[0].0);
+    wr(dst.add(3), SNAP_BLOCKS[1].0);
+    wr(dst.add(4), SNAP_BLOCKS[2].0);
+    wr(dst.add(5), SNAP_BLOCKS[3].0);
+    wr(dst.add(6), SNAP_BLOCKS[4].0);
     wr(dst.add(7), 0);
-    const PAGES: [u32; 3] = [0xe003_0800, 0xe002_0800, 0xe002_0000];
     let mut mism = 0u32;
-    for (pi, src) in PAGES.iter().enumerate() {
-        let base = dst.add(8 + pi * 1024);
-        for j2 in 0..1024u32 {
-            let v = ((*src as usize + j2 as usize * 4) as *const u32).read_volatile();
-            wr(base.add(j2 as usize), v);
-            if base.add(j2 as usize).read_volatile() != v {
-                mism += 1;
+    for snap in 0..3u32 {
+        if snap == 0 {
+            for _ in 0..(1 << 24) {
+                core::hint::spin_loop();
             }
         }
-        stw(96, 71 + pi as u32);
+        stw(96, 70 + snap);
+        for (bi, &(base, len)) in SNAP_BLOCKS.iter().enumerate() {
+            stw(100, bi as u32);
+            let out = dst.add(8 + snap as usize * 256 + BOFF[bi]);
+            for j in 0..len {
+                let v = if bi == 0 && (0x50..0x58).contains(&j) {
+                    0xDE79_0000 | j
+                } else {
+                    unsafe { ((base + j * 4) as *const u32).read_volatile() }
+                };
+                wr(out.add(j as usize), v);
+                if out.add(j as usize).read_volatile() != v {
+                    mism += 1;
+                }
+            }
+        }
+        stw(107, mism);
+        if snap < 2 {
+            for _ in 0..(1 << 25) {
+                core::hint::spin_loop();
+            }
+        }
     }
     stw(107, mism);
-    wr(dst.add(7), 0xDE79_2F00); // done magic
-    stw(121, 0xDE79_2F00);
+    wr(dst.add(7), 0xDE79_3000); // done magic
+    stw(121, 0xDE79_3000);
     stw(96, 74);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -1516,7 +1547,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0041);
+        stw(6, 0x2000_0042);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

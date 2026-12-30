@@ -822,6 +822,17 @@
   fw62-65's negative verdicts stand, now explained. FW-1 = wm0
   speaking SCIF packets; fw23's boot-time MSIP = the signal half.
 
+- **Keeping the hook driver installed kills 6 GHz while the vendor WM
+  runs (fw72, 2026-12-30).** `mt7925_run_firmware` used to synthesize
+  NIC_CAPA (2.4+5 GHz) + skip CLC/fw-log unconditionally — even under
+  vendor firmware: `iw phy` had only Band 1/2 (no 6 GHz), and the MAC
+  fell back to a random address. Fix (installed + verified): branch on
+  the loaded RAM trailer via `wiphy->fw_version` — prefix `___wm` (open
+  wm0 stub) takes the synthesized path; vendor (`____000000`) takes the
+  stock NIC_CAPA → CLC → fw_log path. See
+  `kernel/mt7925e-wm0/README.md` §fw72. After reload: Band 4 = 50 6 GHz
+  channels (US 12 dBm no-IR), link reconnected.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

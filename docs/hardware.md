@@ -135,6 +135,12 @@ shifts across reloads; glob it):
 - Built from stable 7.3.10 + `kernel/mt7925e-win/debugfs.c.patch`,
   installed persistently on the lab host (distro backups in
   `$HOME/mt7927-fire/distro-kbackup/`).
+- **Vendor-mode gate (fw72, 2026-12-30):** the wm0 hooks in
+  `mt7925_run_firmware` only fire for the open wm0 image (RAM trailer
+  `fw_ver` prefix `___wm`); vendor firmware takes the stock NIC_CAPA →
+  CLC → fw_log flow, so the hook driver keeps 6 GHz (Band 4, 50
+  channels), the real MAC, and the regulatory CLC table. Details:
+  `kernel/mt7925e-wm0/README.md` §fw72.
 
 **Legacy sidecar (kept in tree for reference / write experiments):**
 `/sys/kernel/debug/mt7927_rawbar/` (`kernel/mt7927-rawbar/`): `rd`,
@@ -315,6 +321,24 @@ callback (`rxcb`), and an `anti-poking timer`. The e0030800 page's
 serial register-space link is why the fw62-65 memory monitors saw no
 command transport — and FW-1's responder must speak SCIF packets
 (fw23's boot MSIP = the signal half of the same mechanism).
+
+**fw71 addendum (2026-12-30) — SCIF snapshots (WM side silent).** v68
+reads five SCIF blocks three times (S1 mid-storm, S2/S3 post-storm/idle)
+into 0x414000 (host 0x94000; magic 0xDE793000, gen 0x420068, mismatch
+0, st[96]=74, st[100]=4). **All blocks are WM-core readable with no
+hang; S1/S2/S3 are word-identical (0/256 changes) — the patch's SCIF
+state does not advance or time out while the WM side stays silent.**
+
+| Block | Snapshot result |
+|:--|:--|
+| 0x7c08f000 (64w, skip 0x50–0x5c) | 30 nonzero; **two identical 32-word mirror copies** (+0x00 and +0x80); +0x00=0x34, +0x04=1, +0x10=0x3f003f, +0x18=0x10001000, +0x34=0x401, +0x64=0x4441, +0x70=0x00ff00ff |
+| 0x7c08e000 (64w) | 16 nonzero; +0x08=0xc1, +0x14=0x60, +0x18=0xc0, +0x1c=0x5f, +0x28=0x37, +0x40=0xdb, +0x50=0x14, +0x54=0x55, +0x5c=0xf7, +0x60=3 |
+| 0x7c05b100 (64w) | 11 nonzero; +0x04=0x30, +0x08=1, +0x20=0x15, +0x28=0x40404005, +0x44=0xc1100133, +0x58/+0x5c=0x000a000b; ctl_state 0x7c05b150 = 0 |
+| 0x70013000 (32w) | 0x70013000=1, +0x10=0x74080800, **+0x14=0x300 (bit9 "otherOn" SET)**, +0x24=0x94db, +0x30=1 |
+| 0xe00264c0 (32w) | all zero (local SCIF state 0xe00264fc = 0) |
+
+Next: decode the SCIF state machine/RX path from the dumped sec-1 pages
+(offline), then design a TX experiment for a later fire window.
 
 ## Negative results (do not retry)
 

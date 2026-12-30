@@ -1229,11 +1229,29 @@ int mt7925_run_firmware(struct mt792x_dev *dev)
 	if (err)
 		return err;
 
+	/* wm0 detection: the open stub RAM trailer fw_ver is
+	 * "___wm00000"; vendor firmware is "____000000".  Only the wm0
+	 * stub needs the synthesized NIC_CAPA + skipped CLC/fw-log —
+	 * vendor must run the stock flow so NIC_CAP supplies 6 GHz + MAC
+	 * and CLC supplies the regulatory power table. */
+	if (strncmp(dev->mt76.hw->wiphy->fw_version, "___wm", 5) != 0) {
+		err = mt7925_mcu_get_nic_capability(dev);
+		if (err)
+			return err;
+
+		err = mt7925_load_clc(dev, mt792x_ram_name(dev));
+		if (err)
+			return err;
+		set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
+
+		return mt7925_mcu_fw_log_2_host(dev, 1);
+	}
+
 	/* fw0n/wm0: synthesize a minimal NIC capability set - the custom
-	* WM does not answer runtime commands (fw0k wall). Dual-band
-	* 2.4+5 GHz, 2 chains (nss=2); chip_cap stays 0 (no MLO/EML).
-	* mt76_register_device assigns bands from cap.has_2ghz/has_5ghz;
-	* empty bands fail wiphy_register (fw0m wall). */
+	 * WM does not answer runtime commands (fw0k wall). Dual-band
+	 * 2.4+5 GHz, 2 chains (nss=2); chip_cap stays 0 (no MLO/EML).
+	 * mt76_register_device assigns bands from cap.has_2ghz/has_5ghz;
+	 * empty bands fail wiphy_register (fw0m wall). */
 	dev->mt76.phy.antenna_mask = 0x3;
 	dev->mt76.phy.chainmask = 0x3;
 	dev->mt76.phy.cap.has_2ghz = 1;

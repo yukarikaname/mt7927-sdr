@@ -12,7 +12,7 @@ as of fw59b, extracted from the itx tree
 
 | File | Function | Hook | Era |
 |:--|:--|:--|:--|
-| mcu.c | `mt7925_run_firmware` | NIC_CAPA synthesized (antenna/chain 0x3, 2.4+5 GHz); CLC load skipped; fw_log skipped | fw0k–fw0n |
+| mcu.c | `mt7925_run_firmware` | **wm0-firmware only (fw72)**: NIC_CAPA synthesized (antenna/chain 0x3, 2.4+5 GHz); CLC load skipped; fw_log skipped. Vendor WM takes the stock NIC_CAPA → CLC → fw_log path (gate on `wiphy->fw_version` prefix `___wm`) | fw0k–fw0n + fw72 |
 | mcu.c | `mt7925_mcu_parse_response` | **fw60: the reset-skip list** — on a response timeout, EFUSE_CTRL / SET_DBDC_PARMS / SET_DOMAIN_INFO / BAND_CONFIG / DEV_INFO_UPDATE / BSS_INFO_UPDATE / SCAN_REQ return -ETIMEDOUT WITHOUT `mt792x_reset` (the reset_work → fw-reload cycle that made every wm0 fire loop); everything else still resets (genuine-hang safety net) | fw60 |
 | init.c | `__mt7925_init_hardware` | set_eeprom **tolerated** (try, warn, ret=0); DBDC tolerated (pre-existing) | fw0m + fw59b |
 | pci_mac.c | `mt7925e_mac_reset` | set_eeprom **tolerated**; set_dbdc tolerated | fw59 + fw59b |
@@ -82,6 +82,29 @@ The probe runs the full `mt7925e_mac_reset` path end-to-end with
 every WM-responder command tolerated AND the reset-skip list holding
 the timeout → reset_work → reload chain: **phy + netdev register, no
 reload cycles** (fw60), and ifup reaches **netdev UP** (fw61d/e).
+
+## fw72: vendor-mode gate for the synthesized path (2026-12-30)
+
+The original `mt7925_run_firmware` hook ran the synthesized NIC_CAPA /
+CLC-skip / fw-log-skip block **unconditionally** after
+`mt792x_load_firmware`. With the vendor WM loaded (restored `.xz`) that
+still forced dual-band 2.4+5 GHz (`has_6ghz` never set), skipped CLC,
+and produced `Invalid MAC address, using random address` — the lab card
+had no 6 GHz band in `iw phy` (only Band 1/2; regdb already allowed
+5925–7125 MHz).
+
+Fix: branch on the loaded RAM image's trailer `fw_ver`, exposed by
+`mt76_connac2_load_ram` in `wiphy->fw_version`:
+
+- open wm0 stub trailer = `___wm00000…` → prefix `___wm` → synthesized
+  dual-band path (unchanged wm0 behavior);
+- vendor trailer = `____000000…` → stock path:
+  `mt7925_mcu_get_nic_capability` → `mt7925_load_clc` → `set MCU_RUNNING`
+  → `mt7925_mcu_fw_log_2_host`.
+
+Verified on itx with vendor firmware restored: no `wm0:` warns in
+dmesg, real NIC_CAP MAC, **Band 4 present with 50 6 GHz channels**
+(6015–7115 MHz, US 12 dBm no-IR), and the 5 GHz link reconnected.
 
 ## Build + install (on itx)
 
