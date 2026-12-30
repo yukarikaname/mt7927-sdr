@@ -1367,3 +1367,60 @@ per page). Findings:
 **Next**: disassemble the CAL module code on the fw92 pages
 (0xe0043000) for writes to 0x02210271-74 to pin the four bytes'
 semantics; then the responder RX/response leg experiment (fw94).
+
+
+### 8.25 fw94 RESULT: the CAL data pages — PhyAction command dispatch + record tables
+
+Fired 2026-12-30/31 (wm0 v89; first run read only 1544 words — a
+fire-script escape mismatch; refire with the 3080-word read: all
+three pages clean, st[96]=205, st[107]=0, double magic, zero traps).
+
+- **`0xe0044000` (649/1024 nonzero) = the TxFlatness/PhyAction CAL
+  module.** Strings: `Enter/Exit TxFlatness Cal`,
+  `BB1_Log SX[%d] Freq[%d] Ddie-WF[%d] Adie-WF[%d] Group[%d] BW[%d]
+  TBL[%d] RfAntIdx...`, `LinkBudget Now is: DPC[0x%x] RFGC_A[0x%x]
+  RFGC_G[0x%x]`, `(EPA) Vdet Slope (u1.6)`, `Flatness Cal Result ...
+  Main Tap ~ 0x200 ?`, antenna enable (`ANT:%s,No:%x,En:%x,TSSI:%x,
+  D0..D3:%x`), FEM control (`u1LnaEn_G/A u1PaEn_G/A FemIdx FemG...`),
+  eFuse FEM gain (`eFuse read fail, eFEM number not get`), and the
+  PhyAction command surface:
+  `PhyAction: prPhyCalCmd->ucCmd(0x%x), NVRAM_Len(%d), Cal_Len(%d),
+  Connfem_Len...`, `HAL_PHY_ACTION_MAGIC_NUM error`,
+  `g_ucCalSaveResult`, `g_ucSkipCal`, `Enter BK/RS` (backup/restore),
+  `HAL_PHY_ACTION_TAG_FEM only`, plus function names
+  `Patch_hal_phy_Init`, `Patch_halphyHandleRomCmd`,
+  `_halPhyHandleRomCmdComFem`, `halPhyHandleEfuse`,
+  `_halPhyHandleNvram`, `halPhySendRomEvent`, `_PhyRomdumpMemory8`.
+- **`0xe0045000` = all zero at this point** (runtime scratch the CAL
+  code references; populated only during an active cal run).
+- **`0xe004b000` (797/1024 nonzero, no strings) = the PhyAction
+  command dispatch + record storage**:
+  - `+0x048..0x06c`: **10 handler pointers into the 0xe0029xxx page**
+    (0xe002a2d0, 0xe0029d78, 0xe0029b96, 0xe0029bec, 0xe0029c22,
+    0xe0029c58, 0xe0029c8e, 0xe0029d0c, 0xe0029d42, 0xe0029cc4).
+    All ten share a prologue: `lw/twi 0xe0054f9c` counter **increment
+    (a command counter)**, then dispatch on the first byte of the
+    argument struct (`lbu a1, 0(a0)`): commands 0..2 direct, or
+    `(ucCmd-7)&0xff` in 1..N — matching `prPhyCalCmd->ucCmd`.
+  - `+0x0bc..0x0d8`: 8 record descriptors `0x000102{08,07,01,02}` /
+    `0x000103{08,07,01,02}` (the bytes `0xe00290ac` reads).
+  - The big runs (+0x15c..0x77c, +0x7dc..0xc00) are **u16-field
+    record streams**: stride-4 offset chains (0x78d0, 0x78d4, ...
+    0x7ab0, 0x7ac0, ...) tagged `0x0e00`/`0x0e10`, plus stride-8
+    index lists (0x11, 0x19, 0x21, ...) — per-channel/per-band cal
+    record tables (offsets point past the page = into a wider NVRAM/
+    cal-result area).
+  - `+0x000` = 0x006c42d8 (7095000 — a length/checksum-like word).
+
+**Strategic significance**: the WM-side registered functions
+(`0xe0029000` reader, `0xe0029050/5c/66/ac` status accessors) and
+this dispatch table complete the **PhyAction control loop**: a caller
+passes a `prPhyCalCmd` struct (ucCmd + NVRAM/Cal/Connfem lengths) and
+the handlers run cal commands (TxFlatness, antenna/FEM, eFuse,
+backup/restore) recording results in the 0xe004b000/0xe0055xxx
+tables. For IQ SDR this is the RF-front-end command interface:
+antenna select, PA/LNA enable, gain (FEM/RFGC), TxFlatness/link
+budget — exactly the knobs an external RF capture chain needs.
+Next: the responder RX/response leg (fw95) can now carry PhyAction
+commands over SCIF; and the cal record offsets (0x78d0+...) suggest
+dumping the wider NVRAM/cal-result area they index.
