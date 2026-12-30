@@ -340,9 +340,19 @@ claim (protocol.md §8.11). **fw77 FIRED (2026-12-30):** coupling resolved as ty
 (A↔A `0x14/0x94`, B↔B `0x44/0xc4` — mirrored views of two physical
 SCIF ports); wake regs RW; `0x7c08f078` = magic latch + cumulative TX
 byte counter (+16/frame); patch SRAM fresh per boot while registers
-persist (protocol.md §8.11). Next: deep-decode the RX parser functions
-(`parse_next_packet`/dispatcher/`ccif_callback`) from the fw74 dump for
-the FW-1 responder contract.
+persist (protocol.md §8.11). **RX pipeline + link lifecycle decoded offline (fw74 page + fw56 ULM2
+table, protocol.md §8.12):** `ccif_callback` = `0xe0020ae6` is the
+trigger wm0 lacked — ctl_state 2 writes queue state=1 (the patch SCIF
+init), ctl_state 3 calls `scif_uart_reset` (`0xe002074e`, "[scif]
+reset()" log, queue state **4** check, gp-0x12190 hook); dispatcher
+`0xe0020a9e` confirmed (api 0/2/3 tail-calls); `parse_next_packet` CRC
+stage computes CRC16 over the RX buffer's first 12 bytes (TX-symmetric)
+and sets the `0xe0026774` staging flag on match; the fw56 ULM2 dump
+shows a mixed WM+MCU pointer table registering sec-1 functions
+(`0xe0022ab4` = 3-arg handler) — the WM-side dispatch-into-MCU
+mechanism exists. Next RE: the table's writer + caller of
+ccif_callback; then the fw78 trust-the-MCU experiment (irqmsk + RX FIFO
+feed).
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

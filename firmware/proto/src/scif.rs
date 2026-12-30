@@ -125,6 +125,24 @@ pub const SCIF_RX_INIT_ADDR: u32 = 0xe002_27fc;
 pub const SCIF_MSG_INTAKE_ADDR: u32 = 0xe002_2718;
 /// WF-side SCIF message dispatcher (`scif_uart_wf_dispatch_scif_msg`).
 pub const SCIF_WF_DISPATCH_ADDR: u32 = 0xe002_25de;
+/// `scif_uart_ccif_callback` — the CCIF link-state callback (§8.12):
+/// ctl_state 2 -> queue state 1 (the patch SCIF init trigger wm0 must
+/// emulate); ctl_state 3 -> `scif_uart_reset(1)`.
+pub const SCIF_CCIF_CALLBACK_ADDR: u32 = 0xe002_0ae6;
+/// `scif_uart_reset` (notify) — logs `[scif] reset(): notify:%d
+/// ctl_state:%d state:%d otherOn:%d`, checks queue state 4, calls the
+/// gp-0x12190 hook when armed.
+pub const SCIF_RESET_NOTIFY_ADDR: u32 = 0xe002_074e;
+/// `scif_uart_close` (~reset-helper region).
+pub const SCIF_CLOSE_ADDR: u32 = 0xe002_058c;
+/// Close/reset queue state (first seen in `scif_uart_reset`'s state==4
+/// check; full state set {0,1,2,3,4,5,6}).
+pub const SCIF_STATE_CLOSED: u32 = 4;
+/// RX context struct (parse_next_packet, §8.12): RX state at ctx+4.
+pub const SCIF_RXCTX_OFF_STATE: u32 = 4;
+/// RX context struct: received CRC u16 at ctx+0x13 (LE); scratch words
+/// at ctx+0x1a and ctx+0xc.
+pub const SCIF_RXCTX_OFF_CRC: u32 = 0x13;
 
 /// SCIF packet header (`docs/protocol.md` §8).
 ///

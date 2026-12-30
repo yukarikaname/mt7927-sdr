@@ -718,3 +718,74 @@ All three candidates answered in one fire:
 6. `0x7c08f074 = 0x00ff0000` steady (two reads, two fires) — a static
    config/status word, not activity-driven. Probes stable across
    rounds; no RX echo without a live peer, as expected.
+
+
+### 8.12 RX pipeline + link lifecycle (offline decode, fw74 page + fw56 ULM2 table)
+
+Decode of the fw74 RX page (`build/fire/sec1_e0021800.asm`) plus the
+fw56 ULM2 dump, anchored on the function-name registry at
+`0xe002248c-0xe0022560` (name strings are loaded by the logging calls
+at each function's entry — `%s(),%d` / `%s():%d` patterns):
+
+**Function map (all confirmed by name-string references):**
+
+| Function | Address | Evidence |
+|:--|:--|:--|
+| `scif_uart_close` | ~`0xe002058c` | name ref at `0xe0020592` |
+| `_scif_api_dispatcher_internal` | `0xe0020a9e` | name ref at `0xe0020ac8`; api 0 → `jal 0xe002099c` (init_internal), api 2 → `lwgp gp-0x12464` + `jalr a0=a1` (tail call), api 3 → `lwgp gp-0x12460`, else logs unknown-api |
+| `scif_uart_ccif_callback` | `0xe0020ae6` | name ref at `0xe0020af4` |
+| `scif_uart_reset` (notify) | `0xe002074e` | logs `[scif] reset(): notify:%d ctl_state:%d state:%d otherOn:%d` (fmt at `0xe002069c`); reads peer power `0x70013014 & 0x200` (bit 9 otherOn); when queue state == **4** calls the `gp-0x12190` hook with (0x5000, 0x6f1) |
+| `scif_uart_parse_next_packet` | main loop `0xe0021900-0xe0021f73` | name ref at `0xe0021c14` |
+| `scif_uart_scif_send_msg_handler` | ~`0xe00221bc` region | name ref at `0xe002220c` |
+| `scif_uart_scif_notify_msg_handler` | ~`0xe002242e` region | name ref at `0xe002242e` |
+| `scif_uart_wf_dispatch_scif_msg` | `0xe00225de` | name ref at `0xe0022840` usage (§8.6) |
+| (unlocated: `hif_dbg_handler`, `timeout_handler`) | — | no refs in 0xe0020000-0xe00237ff; likely registered from sec-0 or an undumped page |
+
+**The link-lifecycle trigger (fw71 B4 mystery solved).**
+`scif_uart_ccif_callback` is the CCIF link-state callback:
+
+- `ctl_state == 3` (link down/reset) → calls `scif_uart_reset(1)`.
+- `ctl_state == 2` (link up) → **writes queue state = 1 at
+  `0xe00264fc`** (`sw a4, 0x4fc(a5)` at `0xe0020b22`) — this is the
+  patch SCIF init trigger. Under wm0 nothing ever calls it, so the
+  queue stays at 0 and the SCIF link is silent (fw71's all-zero B4
+  snapshot). wm0's init replication (fw75+) reproduces exactly this
+  one write.
+- Any other ctl_state → return.
+
+**RX packet pipeline (`parse_next_packet` CRC stage, `0xe0021bd4`).**
+The RX context struct (s11): `+4` = RX state, `+0x13/+0x14` = received
+CRC u16 (LE), `+0x1a` = scratch, `+0xc` = delta scratch. In RX state 3:
+CRC16 (the `0xe0021318` routine) is computed over the first **12 bytes**
+of the RX buffer (`s9+0x50c`) and compared against the received u16 —
+exactly symmetric to the TX header's "CRC covers bytes 0..12". On
+match: RX state → 6, `*(u16*)s3 = 1` (**this is what sets the staging
+flag at `0xe0026774+0`**), and `ctx+0xc = u16@ctx+0x13 - 7 - received`.
+On mismatch: logs `checksum check fail: real:0x%x` (fmt `0xe0021828`)
+and branches to the error path. The staging buffer + pool + intake
+machinery then follow §8.6.
+
+**Queue state 4** appears for the first time here (`scif_uart_reset`
+checks `queue state == 4` before the gp-0x12190 hook call) — the full
+state set is now {0 uninit, 1 init, 2 wake-ready, 3 sleep-armed, 4
+close/reset, 5 resetting, 6 ack-sent}.
+
+**MCU functions are registered for WM-side dispatch.** The fw56 ULM2
+dump (window `0x094200-0x09421c`) shows a mixed pointer table:
+WM-side code (`0x00904388/0x00904306`), four MCU sec-1 code pointers
+(`0xe002904c`, `0xe002902e`, `0xe0022ab4`, `0xe002a140`), a ULM2
+pointer, and a count (3). `0xe0022ab4` is a confirmed function entry
+(3-arg handler: `mv s0,a1; mv s1,a2; mv s2,a3` + an event-id constant
+set 0x14/0x17/0x1b/0x1e/0x20/0x23/0x29/0x2b/0xf1-0xf7). So the platform
+already has a mechanism for the WM side to dispatch into MCU sec-1
+code — the FW-1 responder does not have to guess: the registration
+table (and its writer) is the next RE target, along with the three
+undumped MCU pointers.
+
+**Open items for FW-1**: (a) who calls `ccif_callback` and with what
+arguments (no pointer refs found in any dumped region — likely ROM or
+the ULM2 mixed table); (b) the `gp-0x12190` hook identity; (c) RX FIFO
+feed path (the `0x7c08f050-0x57` read-hazard range); (d) `irqmsk
+0x7c08f02c` reads 0 in every snapshot — interrupt enable is part of
+the missing init; (e) undumped sec-1 pages holding `0xe002902e/
+0xe002904c/0xe002a140`.

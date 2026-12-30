@@ -1354,6 +1354,15 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw78-prep (2026-12-30, offline): RX pipeline + link lifecycle
+  decoded (§8.12).** `ccif_callback` (`0xe0020ae6`) identified as the
+  SCIF init trigger wm0 never fires (ctl_state 2 → queue state=1);
+  `scif_uart_reset` (`0xe002074e`) + queue state 4; dispatcher
+  (`0xe0020a9e`) and `parse_next_packet`'s 12-byte CRC stage (sets the
+  `0xe0026774` staging flag) confirmed; the fw56 ULM2 mixed pointer
+  table proves WM-side dispatch into MCU sec-1 code exists
+  (`0xe0022ab4` registered). proto gained the lifecycle constants.
+
 - **fw77 (2026-12-30, FIRED): coupling test + magic-variation TX
   (wm0 v72).** Wake coupling resolved as **type-internal** (ch2-only
   strip moved exactly `0x14/0x94`; A↔A, B↔B — the four sub-blocks are
