@@ -531,11 +531,18 @@
 //! 0x7c08f048[23:16] (reads 0 always), budgets ((free-128)&0xff,
 //! chunk = min(budget, len)) and can wait for space — with the peer
 //! dormant the FIFO never drains: a flow-control deadlock.
-//! v83 (fw88): the direct portal write (fw75/77/78-proven safe, no
-//! flow control): silent init + disarm, write the 12-byte API-0
-//! header (3 words) straight to 0x7c08f054, gentle 2-round reads of
-//! the counters + verdicts (f058 +3, f078 low byte +12) + delayed
-//! re-reads. Magic 0xDE793F00, gen marker 0x00540083, 64 words.
+//! v83 (fw88): the direct portal write. Fired 2026-12-30: the whole
+//! dump CLEAN (no sweep, double-read SAME, magic intact) and silent
+//! init fine (ctl=2, q=1, ring=0x23) — but the SCIF block was fully
+//! reset (f048/f070/f078 all 0; fw87's hang triggered the driver's
+//! recovery reloads which reset the block) and the portal write was
+//! NOT counted: fw88 skipped the wake setup. fw75/77/78's counted
+//! portal writes all followed the wake RMW (0x14/044 |= 0xff00,
+//! 0x5c &= ~0x20) — the TX FIFO only responds when the block is
+//! awake.
+//! v84 (fw89): fw88 + the wake RMW before the portal write, reading
+//! the wake registers before/after (post-reset defaults now visible).
+//! Magic 0xDE794000, gen marker 0x00550084, 64 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -828,6 +835,10 @@ const MB: u32 = 0x0040_83c0;
 ///          169 portal write / 170 post-reads / 171 delayed / 172
 ///          done; st[107] = verdict mirror (bit0 f058+3, bit1
 ///          f078+12); st[121] = done magic 0xDE793F00.
+/// v84 (fw89) reuses: st[96] = 173 start / 174 init / 175 pre-reads /
+///          176 wake RMW / 177 portal write / 178 post-reads /
+///          179 delayed / 180 done; st[107] = verdict mirror;
+///          st[121] = done magic 0xDE794000.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1432,7 +1443,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0051); // generation v60 (fw88)
+    stw(6, 0x2000_0052); // generation v61 (fw89)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1762,30 +1773,30 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw88 (v83): the direct portal write — the responder TX
-    // primitive without the engine's flow-control deadlock. fw87
-    // proved the engine main path hangs (patch FIFO writer 0xe00200b0
-    // waits on hardware free space with the peer dormant). fw75/77/78
-    // proved direct portal writes are safe and counted. v83: silent
-    // init + disarm, then write the 12-byte API-0 header (3 words:
-    // 07123444 00000000 28ea0000) straight to 0x7c08f054, then gentle
-    // 2-round reads + in-register verdicts: f058 +3 words, f078 low
-    // byte +12 (52 -> 64 = 0x40). The queue stays untouched (state 1,
-    // no slot) — this fire proves the HARDWARE tx path only.
+    // --- fw89 (v84): the direct portal write WITH the wake RMW.
+    // fw88 proved the dump path is clean but the SCIF block had been
+    // reset by fw87's hang-induced driver reloads, and the portal
+    // write was not counted without the wake setup. fw75/77/78's
+    // counted writes all followed: 0x7c08f014 |= 0xff00,
+    // 0x7c08f044 |= 0xff00, 0x7c08f05c &= ~0x20. v84 does exactly
+    // that between init and the write, reading the wake registers
+    // before/after (the post-reset defaults become visible for the
+    // first time). Verdicts: f058 +3 words, f078 low byte +12.
     // Layout: 64 words at 0x00414000 (host 0x094000, magic
-    // 0xDE793F00, gen 0x00540083): [0..8) header; [8..24) pre-reads
-    // 2 rounds x 8 (f058, f078, f048, f05c, ctl, qstate, rxbuf,
-    // 0x7c08f070); [24..27) the 3 frame words written; [28..44)
-    // post-reads 2 rounds x 8 (same); [44] verdict f058+3; [45]
-    // verdict f078+12; [46..56) delayed re-reads (same 8 + f078 again
-    // + ring + slot area untouched check); [56] done magic; [57..64) 0.
+    // 0xDE794000, gen 0x00550084): [0..8) header; [8..16) pre r0 /
+    // [16..24) pre r1 (f058, f078, f048, f05c, wakeA 0x14, wakeB
+    // 0x44, qstate, rxbuf); [24..28) wake RMW readbacks (wakeA,
+    // wakeB, f05c, 0); [28..31) frame words; [32..40) post r0 /
+    // [40..48) post r1 (same 8); [48] verdict f058+3; [49] verdict
+    // f078+12; [50..60) delayed (f058, f078, f048, f05c, wakeA,
+    // wakeB, qstate, rxbuf, f070, ring); [60] done magic; [61..64) 0.
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 166);
+    stw(96, 173);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3F00); // experiment magic
-    wr(dst.add(1), 0x0054_0083); // gen marker (v83/fw88)
+    wr(dst, 0xDE79_4000); // experiment magic
+    wr(dst.add(1), 0x0055_0084); // gen marker (v84/fw89)
     wr(dst.add(2), 0x0221_2800); // gp base
     wr(dst.add(3), 0x7c08_f054); // TX FIFO portal
     wr(dst.add(4), 0);
@@ -1798,7 +1809,7 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(0xe002_4038 as *mut u32, 0xe002_7368);
 
     // init call (fw79's returning context)
-    stw(96, 167);
+    stw(96, 174);
     unsafe {
         core::arch::asm!(
             "addi sp, sp, -64",
@@ -1852,17 +1863,18 @@ pub unsafe extern "C" fn _start() -> ! {
     }
 
     // gentle pre-reads: 2 rounds x 8
+    //   f058 | f078 | f048 | f05c | wakeA 0x14 | wakeB 0x44 | q | rxbuf
     let pre = [
         0x7c08_f058u32,
         0x7c08_f078,
         0x7c08_f048,
         0x7c08_f05c,
-        0x7c05_b150,
+        0x7c08_f014,
+        0x7c08_f044,
         0xe002_64fc,
         0xe002_6774,
-        0x7c08_f070,
     ];
-    stw(96, 168);
+    stw(96, 175);
     for round in 0..2u32 {
         for (i, &a) in pre.iter().enumerate() {
             stw(100, round * 8 + i as u32);
@@ -1874,26 +1886,42 @@ pub unsafe extern "C" fn _start() -> ! {
         }
     }
 
+    // the wake RMW (fw75 recipe) + readbacks
+    stw(96, 176);
+    let wa = (0x7c08_f014 as *const u32).read_volatile() | 0xff00;
+    wr(0x7c08_f014 as *mut u32, wa);
+    let wb = (0x7c08_f044 as *const u32).read_volatile() | 0xff00;
+    wr(0x7c08_f044 as *mut u32, wb);
+    let st = (0x7c08_f05c as *const u32).read_volatile() & !0x20u32;
+    wr(0x7c08_f05c as *mut u32, st);
+    wr(dst.add(24), (0x7c08_f014 as *const u32).read_volatile());
+    wr(dst.add(25), (0x7c08_f044 as *const u32).read_volatile());
+    wr(dst.add(26), (0x7c08_f05c as *const u32).read_volatile());
+    wr(dst.add(27), 0);
+    for _ in 0..(1 << 16) {
+        core::hint::spin_loop();
+    }
+
     // the direct portal write: 12-byte API-0 header, 3 words
-    stw(96, 169);
+    stw(96, 177);
     let frame = [0x0712_3444u32, 0, 0x28ea_0000];
     for (i, &w) in frame.iter().enumerate() {
         wr(0x7c08_f054 as *mut u32, w);
-        wr(dst.add(24 + i), w);
+        wr(dst.add(28 + i), w);
     }
     for _ in 0..(1 << 20) {
         core::hint::spin_loop();
     }
 
     // post-reads: 2 rounds x 8
-    stw(96, 170);
+    stw(96, 178);
     let mut f058_post = 0u32;
     let mut f078_post = 0u32;
     for round in 0..2u32 {
         for (i, &a) in pre.iter().enumerate() {
             stw(100, 0x20 + round * 8 + i as u32);
             let v = (a as *const u32).read_volatile();
-            wr(dst.add(28 + round as usize * 8 + i), v);
+            wr(dst.add(32 + round as usize * 8 + i), v);
             if round == 1 {
                 if i == 0 {
                     f058_post = v;
@@ -1908,19 +1936,20 @@ pub unsafe extern "C" fn _start() -> ! {
         }
     }
 
-    // verdicts (in-register, mirrored to st[107]): f058 +3, f078 low +12
-    // (baselines taken from the pre-read dump words: r1 f058 = [21],
-    // r1 f078 = [17] — robust against residual counter values)
-    let f058_pre = unsafe { dst.add(21).read_volatile() };
+    // verdicts (baselines from the pre-read dump words: r1 f058 = [21]...
+    // layout: pre r0 [8..16), r1 [16..24) -> r1 f058 = [16+0] = 16? No:
+    // the address order is f058 first, so r1 f058 = dst[16], r1 f078 =
+    // dst[17].
+    let f058_pre = unsafe { dst.add(16).read_volatile() };
     let f078_pre = unsafe { dst.add(17).read_volatile() };
     let v1 = ((f058_post.wrapping_sub(f058_pre)) & 0xff == 3) as u32;
     let v2 = ((f078_post.wrapping_sub(f078_pre)) & 0xff == 12) as u32;
-    wr(dst.add(44), v1);
-    wr(dst.add(45), v2);
+    wr(dst.add(48), v1);
+    wr(dst.add(49), v2);
     stw(107, v1 | (v2 << 1));
 
     // delayed re-reads
-    stw(96, 171);
+    stw(96, 179);
     for _ in 0..(1 << 20) {
         core::hint::spin_loop();
     }
@@ -1929,23 +1958,23 @@ pub unsafe extern "C" fn _start() -> ! {
         0x7c08_f078,
         0x7c08_f048,
         0x7c08_f05c,
-        0x0220_855c,
+        0x7c08_f014,
+        0x7c08_f044,
         0xe002_64fc,
         0xe002_6774,
         0x7c08_f070,
-        0x7c05_b150,
-        0xe002_6520,
+        0x0220_855c,
     ];
     for (i, &a) in delayed.iter().enumerate() {
-        wr(dst.add(46 + i), (a as *const u32).read_volatile());
+        wr(dst.add(50 + i), (a as *const u32).read_volatile());
     }
-    wr(dst.add(56), 0xDE79_3F00); // done magic
-    for i in 57..64 {
+    wr(dst.add(60), 0xDE79_4000); // done magic
+    for i in 61..64 {
         wr(dst.add(i), 0);
     }
-    stw(121, 0xDE79_3F00);
+    stw(121, 0xDE79_4000);
     stw(100, 64);
-    stw(96, 172);
+    stw(96, 180);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1963,7 +1992,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0051);
+        stw(6, 0x2000_0052);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
