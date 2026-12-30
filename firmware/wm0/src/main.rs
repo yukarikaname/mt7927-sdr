@@ -624,8 +624,26 @@
 //! a0 = 0x0220039c, the api2 hook slot — a ROM notify/doorbell
 //! service bridge); (c) the block dumps three ROM windows
 //! (0x00807000/0x00809400/0x00813D00, 64 words each) before the
-//! call for offline disassembly. Magic 0xDE794B00, gen marker
-//! 0x00600095, 488 words.
+//! call for offline disassembly. Magic 0xDE794C00, gen marker
+//! 0x00610096, 488 words.
+//! v96 (fw101): THE VENDOR-SERVICE DELEGATION. Offline RE closed the
+//! loop: the ROM trap entry 0x80AA00 saves the full context to ULM2
+//! (regs at 0x022086AC, mstatus/mepc/mcause/mtval at 0x02208698) and
+//! dispatches via slot [0x0220025C] = ROM trampoline 0x80B93A
+//! (lwgp [gp-0x12598] -> [0x02200268] = 0x00901966, the SEC-0
+//! handler — fw57 live). The sec-0 handler runs the ecall-a7=0
+//! service (ROM 0x80E0CC: 0x8905xxxx RMW, [0x022003E4](1) = ROM
+//! 0x80D802 callback, record builds at 0x02209F85+, results to
+//! 0x0220838C/0x02200DF4/[0x02209E4C]=1) — all slots verified live
+//! in fw57 (lock slot 0x02200354 = 0 = no-op guard). v96: the ecall
+//! path DELEGATES instead of skipping — writes the ROM save-area
+//! contract, sets gp, jalr [0x0220025C], fixes mepc (ecall+4 if the
+//! handler left it), restores mie/sp, then the normal register
+//! restore + mret. A DELEGATING re-entrancy guard parks nested
+//! ecalls (st[120] = 0xFEEDxxxx marker). The block adds section 16:
+//! post-run reads of the save area (0x02208698/0x022086AC+0x18) and
+//! the service-written areas (0x02209F80, slots). Magic 0xDE794C00,
+//! gen marker 0x00610096, 512 words.
 //!//! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
 //!
@@ -962,7 +980,10 @@ const MB: u32 = 0x0040_83c0;
 ///          st[17]/st[18] now also filled for ecall skips; done
 ///          magic 0xDE794A00. v95 (fw100): same phases + three
 ///          ROM-window dumps in section 2; trap ring st[40..47]
-///          (epc) / st[48..55] (a0); done magic 0xDE794B00.
+///          (epc) / st[48..55] (a0); done magic 0xDE794C00.
+///          v96 (fw101): same phases + section 16 (save-area and
+///          service-area reads at st[96]=249); st[120] = nested-
+///          ecall park marker; done magic 0xDE794C00; log 512 words.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1248,6 +1269,11 @@ unsafe fn is_mcu_ptr(v: u32) -> bool {
         || (0xe040_0000..0xe050_0000).contains(&v)
 }
 
+/// fw101 (v96): re-entrancy guard for the vendor-service delegation
+/// (single core; a nested ecall inside the service parks instead of
+/// recursing).
+static DELEGATING: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 unsafe extern "C" fn trap_handler() {
     // fw28 (v32): SAVE x1-x31 sp-relative FIRST — before anything
     // touches a register. RISC-V trap entry saves nothing, and fw27
@@ -1348,6 +1374,25 @@ unsafe extern "C" fn trap_handler() {
     // under wm0 anyway, and the peer is dormant. Other exceptions
     // still park.
     let is_ecall = !is_irq && cause == 0xb;
+    // fw101 (v96): delegate ecalls to the vendor trap-handler chain
+    // ([0x0220025C] -> ROM trampoline 0x80B93A -> [0x02200268] =
+    // sec-0 handler 0x00901966 -> the ecall-a7=0 service). The ROM
+    // entry's contract: full regs at 0x022086AC, mstatus/mepc/
+    // mcause/mtval at 0x02208698, a0/a1 = trapped values, a2-a5 = 0,
+    // original t0/t1 in registers, gp = the trapped gp (0x02212800).
+    let mut delegate = false;
+    if is_ecall {
+        let hp = (0x0220_025C as *const u32).read_volatile();
+        let guard = DELEGATING.load(core::sync::atomic::Ordering::Relaxed);
+        delegate = guard == 0
+            && ((0x0080_0000..0x0092_0000).contains(&hp)
+                || (0xe000_0000..0xe010_0000).contains(&hp));
+        if !delegate && guard != 0 {
+            // nested ecall inside the service: park with a marker
+            ST.add(120)
+                .write_volatile(0xFEED_0000u32 | ST.add(66).read_volatile());
+        }
+    }
     if is_irq || is_ecall || TEST_ARM != 0 {
         // fw26 (v30): INTERRUPT — record the full trap context into the
         // living block (st[59..65]) + count (st[66]), then MRET-resume:
@@ -1383,7 +1428,128 @@ unsafe extern "C" fn trap_handler() {
             // the faulting load.
             ST.add(17).write_volatile(cause as u32);
             ST.add(18).write_volatile(epc as u32);
-            if is_ecall {
+            if is_ecall && delegate {
+                // fw101: the full delegation — mirror the ROM trap
+                // entry's save-area writes, move sp clear of the
+                // save area, call [0x0220025C] with the ROM entry's
+                // argument contract, fix mepc if the handler left it
+                // at the ecall, restore mie + sp. Every register is
+                // clobberable here: the normal restore+mret below
+                // reloads x1-x31 from the save area.
+                DELEGATING.store(1, core::sync::atomic::Ordering::Relaxed);
+                core::arch::asm!(
+                    // 1. regs -> ROM save area 0x022086AC
+                    "lui t0, 0x2208",
+                    "addi t0, t0, 0x6ac",
+                    "lw t1, -20(sp)",
+                    "sw t1, 4(t0)",
+                    "lw t1, -24(sp)",
+                    "sw t1, 8(t0)",
+                    "lw t1, -28(sp)",
+                    "sw t1, 0xc(t0)",
+                    "lw t1, -32(sp)",
+                    "sw t1, 0x10(t0)",
+                    "lw t1, -36(sp)",
+                    "sw t1, 0x14(t0)",
+                    "lw t1, -40(sp)",
+                    "sw t1, 0x18(t0)",
+                    "lw t1, -44(sp)",
+                    "sw t1, 0x1c(t0)",
+                    "lw t1, -48(sp)",
+                    "sw t1, 0x20(t0)",
+                    "lw t1, -52(sp)",
+                    "sw t1, 0x24(t0)",
+                    "lw t1, -56(sp)",
+                    "sw t1, 0x28(t0)",
+                    "lw t1, -60(sp)",
+                    "sw t1, 0x2c(t0)",
+                    "lw t1, -64(sp)",
+                    "sw t1, 0x30(t0)",
+                    "lw t1, -68(sp)",
+                    "sw t1, 0x34(t0)",
+                    "lw t1, -72(sp)",
+                    "sw t1, 0x38(t0)",
+                    "lw t1, -76(sp)",
+                    "sw t1, 0x3c(t0)",
+                    "lw t1, -80(sp)",
+                    "sw t1, 0x40(t0)",
+                    "lw t1, -84(sp)",
+                    "sw t1, 0x44(t0)",
+                    "lw t1, -88(sp)",
+                    "sw t1, 0x48(t0)",
+                    "lw t1, -92(sp)",
+                    "sw t1, 0x4c(t0)",
+                    "lw t1, -96(sp)",
+                    "sw t1, 0x50(t0)",
+                    "lw t1, -100(sp)",
+                    "sw t1, 0x54(t0)",
+                    "lw t1, -104(sp)",
+                    "sw t1, 0x58(t0)",
+                    "lw t1, -108(sp)",
+                    "sw t1, 0x5c(t0)",
+                    "lw t1, -112(sp)",
+                    "sw t1, 0x60(t0)",
+                    "lw t1, -116(sp)",
+                    "sw t1, 0x64(t0)",
+                    "lw t1, -120(sp)",
+                    "sw t1, 0x68(t0)",
+                    "lw t1, -124(sp)",
+                    "sw t1, 0x6c(t0)",
+                    "lw t1, -16(sp)",
+                    "sw t1, 0x70(t0)",
+                    "lw t1, -12(sp)",
+                    "sw t1, 0x74(t0)",
+                    "lw t1, -4(sp)",
+                    "sw t1, 0x78(t0)",
+                    "lw t1, -8(sp)",
+                    "sw t1, 0x7c(t0)",
+                    // 2. CSRs -> 0x02208698
+                    "lui t0, 0x2208",
+                    "addi t0, t0, 0x698",
+                    "csrr t1, mstatus",
+                    "sw t1, 0(t0)",
+                    "csrr t1, mepc",
+                    "sw t1, 4(t0)",
+                    "csrr t1, mcause",
+                    "sw t1, 8(t0)",
+                    "csrr t1, mtval",
+                    "sw t1, 0xc(t0)",
+                    // 3. sp clear of the save area, then the call
+                    "addi sp, sp, -512",
+                    "lui t3, 0x2208",
+                    "addi t3, t3, 0x6ac",
+                    "lw a0, 0x18(t3)",
+                    "lw a1, 0x1c(t3)",
+                    "li a2, 0",
+                    "li a3, 0",
+                    "li a4, 0",
+                    "li a5, 0",
+                    "lw t4, 4(t3)",
+                    "lw t5, 8(t3)",
+                    "mv t0, t4",
+                    "mv t1, t5",
+                    "lw gp, 0x74(t3)",
+                    "lui t6, 0x2200",
+                    "addi t6, t6, 0x25c",
+                    "lw t6, 0(t6)",
+                    "jalr ra, t6, 0",
+                    // 4. post-call: mepc fixup if the handler left it
+                    "csrr t1, mepc",
+                    "lui t2, 0x2208",
+                    "addi t2, t2, 0x698",
+                    "lw t2, 4(t2)",
+                    "bne t1, t2, 1f",
+                    "addi t1, t1, 4",
+                    "csrw mepc, t1",
+                    "1:",
+                    // 5. mie + sp restore
+                    "lw t0, 384(sp)",
+                    "csrw mie, t0",
+                    "addi sp, sp, 512",
+                    options(nostack, preserves_flags),
+                );
+                DELEGATING.store(0, core::sync::atomic::Ordering::Relaxed);
+            } else if is_ecall {
                 core::arch::asm!(
                     "csrr t1, mepc",
                     "addi t1, t1, 4",
@@ -1608,7 +1774,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_005d); // generation v72 (fw100)
+    stw(6, 0x2000_005e); // generation v73 (fw101)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1952,7 +2118,7 @@ pub unsafe extern "C" fn _start() -> ! {
     // FIFO-writer-hook region intake calls) are dumped read-only
     // before the call for offline disassembly.
     // Layout: 488 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794B00, gen 0x00600095): [0..8) header; [8..16) pre-reads;
+    // 0xDE794C00, gen 0x00610096): [0..8) header; [8..16) pre-reads;
     // [16..32) region dump 0xe0022700 (16 w); [32..39) slots {hook
     // first, polls, hook final, target, q_w0, q_w8, ctl};
     // [39..103) ROM 0x00807000 (64 w); [103..167) ROM 0x00809400
@@ -1964,24 +2130,26 @@ pub unsafe extern "C" fn _start() -> ! {
     // post-call staging (68 w); [445..453) post-call regs {alloc,
     // cur, f058, f078, f070, f074, f05c, hook}; [453..469) region
     // dump after the call; [469..477) settle re-read; [477..485)
-    // settle2 re-read; [485..488) zero. Word [5] = second done
-    // magic (written last).
+    // settle2 re-read; [485..489) ROM save-area CSRs (mstatus/
+    // mepc/mcause/mtval @ 0x02208698); [489..497) save-area a0-a7
+    // (@ 0x022086C4); [497..505) service record area 0x02209F80;
+    // [505..509) slots {0x0220025C, 0x02200268, 0x022003E4,
+    // 0x0220838C}; [509..511) {0x02200DF4, 0x02209E4C}; [511]
+    // save-area sp slot (0x02208728). Word [5] = second done magic
+    // (written last).
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
     stw(96, 230);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4B00); // experiment magic
-    wr(dst.add(1), 0x0060_0095); // gen marker (v95/fw100)
+    wr(dst, 0xDE79_4C00); // experiment magic
+    wr(dst.add(1), 0x0061_0096); // gen marker (v95/fw100)
     wr(dst.add(2), 0xe002_2700); // region dump base
     wr(dst.add(3), 0xe002_7368); // entry0
     wr(dst.add(4), 0x0220_039c); // api2 hook slot
     wr(dst.add(5), 0); // second done magic (written last)
-    wr(dst.add(6), 488);
+    wr(dst.add(6), 512);
     wr(dst.add(7), 0);
-    for i in 485..488 {
-        wr(dst.add(i), 0);
-    }
 
     // silent-init pre-sets (fw83 recipe) + pre-init disarm
     wr(0x0220_0670 as *mut u32, 0x0080_eb6e);
@@ -2050,13 +2218,13 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     // fw96 hardening #2: re-disarm + header self-heal
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4B00 {
-        wr(dst, 0xDE79_4B00);
-        wr(dst.add(1), 0x0060_0095);
+    if dst.read_volatile() != 0xDE79_4C00 {
+        wr(dst, 0xDE79_4C00);
+        wr(dst.add(1), 0x0061_0096);
         wr(dst.add(2), 0xe002_2700);
         wr(dst.add(3), 0xe002_7368);
         wr(dst.add(4), 0x0220_039c);
-        wr(dst.add(6), 488);
+        wr(dst.add(6), 512);
         wr(dst.add(7), 0);
     }
 
@@ -2131,13 +2299,13 @@ pub unsafe extern "C" fn _start() -> ! {
         core::hint::spin_loop();
     }
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4B00 {
-        wr(dst, 0xDE79_4B00);
-        wr(dst.add(1), 0x0060_0095);
+    if dst.read_volatile() != 0xDE79_4C00 {
+        wr(dst, 0xDE79_4C00);
+        wr(dst.add(1), 0x0061_0096);
         wr(dst.add(2), 0xe002_2700);
         wr(dst.add(3), 0xe002_7368);
         wr(dst.add(4), 0x0220_039c);
-        wr(dst.add(6), 488);
+        wr(dst.add(6), 512);
         wr(dst.add(7), 0);
     }
     // runtime target choice from the CONFIRMED hook value
@@ -2313,11 +2481,48 @@ pub unsafe extern "C" fn _start() -> ! {
         15
     );
 
+    // fw101 section 16: the ROM save area + the service-written
+    // areas (what the delegated vendor service saw and left)
+    stw(96, 249);
+    rd!(
+        485,
+        &[
+            0x0220_8698u32, // mstatus
+            0x0220_869C,    // mepc
+            0x0220_86A0,    // mcause
+            0x0220_86A4,    // mtval
+            0x0220_86C4,    // a0
+            0x0220_86C8,    // a1
+            0x0220_86CC,    // a2
+            0x0220_86D0,    // a3
+            0x0220_86D4,    // a4
+            0x0220_86D8,    // a5
+            0x0220_86DC,    // a6
+            0x0220_86E0,    // a7
+            0x0220_9F80,    // service record area (8 words)
+            0x0220_9F84,
+            0x0220_9F88,
+            0x0220_9F8C,
+            0x0220_9F90,
+            0x0220_9F94,
+            0x0220_9F98,
+            0x0220_9F9C,
+            0x0220_025C, // handler slot (ROM trampoline)
+            0x0220_0268, // sec-0 handler pointer
+            0x0220_03E4, // service callback slot
+            0x0220_838C, // service result slot
+            0x0220_0DF4, // service result slot 2
+            0x0220_9E4C, // service flag
+            0x0220_8728, // save-area sp slot
+        ],
+        16
+    );
+
     stw(107, mism);
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4B00);
-    stw(121, 0xDE79_4B00);
-    stw(100, 488);
+    wr(dst.add(5), 0xDE79_4C00);
+    stw(121, 0xDE79_4C00);
+    stw(100, 512);
     stw(96, 250);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -2336,7 +2541,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_005d);
+        stw(6, 0x2000_005e);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
