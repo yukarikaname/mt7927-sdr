@@ -19,6 +19,16 @@ static bool mt7925_vif_is_nan(struct ieee80211_vif *vif)
 	       vif->type == NL80211_IFTYPE_NAN_DATA;
 }
 
+/* fw61/wm0 diagnostic: skip the mt792x_reset for ALL response timeouts
+ * (0644 — echo 1 > /sys/module/mt7925_common/parameters/wm0_diag).
+ * Under wm0 the timeout log then enumerates the full command surface
+ * that needs a WM responder in one ifup run (= the FW-1 responder
+ * spec). Default 0 = production (the tolerated list below only).
+ */
+static int wm0_diag;
+module_param(wm0_diag, int, 0644);
+MODULE_PARM_DESC(wm0_diag, "wm0 diagnostic: tolerate ALL mcu timeouts (no reset)");
+
 int mt7925_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 			      struct sk_buff *skb, int seq)
 {
@@ -36,13 +46,21 @@ int mt7925_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 		 * Everything else still resets: the genuine-hang safety net
 		 * stays intact.
 		 */
-		if (cmd == MCU_UNI_CMD(EFUSE_CTRL) ||
+		if (wm0_diag ||
+		    cmd == MCU_UNI_CMD(EFUSE_CTRL) ||
 		    cmd == MCU_UNI_CMD(SET_DBDC_PARMS) ||
 		    cmd == MCU_UNI_CMD(SET_DOMAIN_INFO) ||
 		    cmd == MCU_UNI_CMD(BAND_CONFIG) ||
 		    cmd == MCU_UNI_CMD(DEV_INFO_UPDATE) ||
 		    cmd == MCU_UNI_CMD(BSS_INFO_UPDATE) ||
-		    cmd == MCU_UNI_CMD(SCAN_REQ))
+		    cmd == MCU_UNI_CMD(STA_REC_UPDATE) ||
+		    cmd == MCU_UNI_CMD(EDCA_UPDATE) ||
+		    cmd == MCU_UNI_CMD(SCAN_REQ) ||
+		    cmd == MCU_UNI_CMD(TXPOWER) ||
+		    cmd == MCU_UNI_CMD(SET_POWER_LIMIT) ||
+		    cmd == MCU_UNI_CMD(POWER_CTRL) ||
+		    cmd == MCU_UNI_CMD(HIF_CTRL) ||
+		    cmd == MCU_UNI_CMD(RX_HDR_TRANS))
 			return -ETIMEDOUT;
 		mt792x_reset(mdev);
 

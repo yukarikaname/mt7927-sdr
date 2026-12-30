@@ -57,13 +57,31 @@ wm0 each times out once (3 s) and the probe proceeds.
 | 0x20016 | SCAN_REQ | NM scan | vendor-broken symptom only |
 | 0x20001 | DEV_INFO_UPDATE | `mt7925_mcu_add_bss_info` (wait_resp=true, return ignored) | **THE REMAINING WALL**: timeout → mt76 recovery → "Loading firmware patch" reload cycle |
 
-## Status under wm0 (fw60)
+| mcu.c | `mt7925_mcu_parse_response` | **fw61e: the skip list grown to 14** — + STA_REC_UPDATE, EDCA_UPDATE, TXPOWER, SET_POWER_LIMIT, POWER_CTRL, HIF_CTRL, RX_HDR_TRANS; plus the **`wm0_diag` module param** (0644, default 0): diagnostic mode skips the reset for ALL timeouts (the timeout log = enumeration) | fw60 + fw61 |
+| main.c | `mt7925_add_interface` | **fw61d: `mt7925_mac_link_bss_add` failure tolerated** (warn + ret=0) — the ftrace-located ifup killer (add_interface → bss_add → DEV_INFO_UPDATE timeout → open failed) | fw61d |
+
+**fw61c locator technique**: ftrace `function_graph` + `funcgraph-retval`
+(filter `mt7925*`) pinned the -110 exactly: `mt7925_start` returned 0
+(tolerated commands), then `mt7925_add_interface → mt7925_mac_link_bss_add
+→ parse_response ret=-110` failed the open. 49 trace lines, zero rebuilds.
+
+## Status under wm0 (fw61e)
+
+**ifup works.** Production mode (wm0_diag=0, the 14-command skip list):
+probe completes → phy + netdev register → `ip link set up` reaches
+**netdev UP** (NO-CARRIER — the radio stays dead until a WM responder
+exists) in ~21 s (five 3 s command timeouts, all skipped-reset), with
+**zero reload cycles**. fw61d proved the same under diag=1; fw61e
+proved the production configuration. The command surface the ifup path
+needs from a WM responder (the FW-1 spec, enumerated): DEV_INFO_UPDATE,
+BSS_INFO_UPDATE, EDCA_UPDATE, BAND_CONFIG (×2), SET_DOMAIN_INFO,
+SET_DBDC_PARMS, EFUSE_CTRL (+ the call-site tolerated: NIC_CAPA, CLC,
+fw_log, set_eeprom, set_rts_thresh, add_bss_info).
 
 The probe runs the full `mt7925e_mac_reset` path end-to-end with
 every WM-responder command tolerated AND the reset-skip list holding
 the timeout → reset_work → reload chain: **phy + netdev register, no
-reload cycles**. Remaining: ifup (the BSS/channel command set beyond
-the tolerance list still times out → resets → fails the open).
+reload cycles** (fw60), and ifup reaches **netdev UP** (fw61d/e).
 
 ## Build + install (on itx)
 

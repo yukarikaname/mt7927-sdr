@@ -1122,6 +1122,28 @@ reference-comparison table in `docs/roadmap.md`).
   Fire restores now rmmod the chain first. ifup remains the next
   wall (BSS/channel commands beyond the tolerance list).
 
+- **fw61a–e (2026-12-30): ifup WORKS under wm0 — netdev UP, zero
+  reload cycles, production mode.** The wall after fw60: `ip link up`
+  failed with -ETIMEDOUT in 9 s, but the timeout enumeration showed
+  only already-tolerated commands — the failing call was NOT a logged
+  command timeout. **ftrace function_graph + funcgraph-retval
+  (filter mt7925*, 49 trace lines) pinned it exactly**:
+  `mt7925_add_interface → mt7925_mac_link_bss_add → DEV_INFO_UPDATE
+  timeout → -110 → open failed` (start itself returned 0 — its
+  commands were tolerated). Fixes, each vendor-verified: fw61d
+  tolerates the bss_add failure at the add_interface call site
+  (warn + ret=0); the fw61 enumeration then surfaced two more ifup
+  commands (BSS_INFO_UPDATE 0x20002, EDCA_UPDATE 0x20004); fw61e grew
+  the parse_response skip list to 14 WM-domain commands (STA_REC,
+  TXPOWER, SET_POWER_LIMIT, POWER_CTRL, HIF_CTRL, RX_HDR_TRANS added
+  predictively; PATCH_SEM/FINISH stay out — the patch answers those).
+  The `wm0_diag` param (0644, default 0) keeps the fw61 enumeration
+  mode available (skip-all-resets + the timeout log = command-surface
+  enumeration = the FW-1 responder spec). **fw61e production result:
+  probe → phy + netdev → ifup → netdev UP (NO-CARRIER; the radio stays
+  dead until a WM responder exists) in ~21 s, zero reload cycles.**
+  Capture + restore + vendor flow all verified healthy.
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

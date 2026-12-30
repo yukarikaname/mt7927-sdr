@@ -476,8 +476,16 @@ mt7925_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	mvif->mlo_pm_state = MT792x_MLO_LINK_DISASSOC;
 
 	ret = mt7925_mac_link_bss_add(dev, &vif->bss_conf, &mvif->sta.deflink);
-	if (ret < 0)
-		goto out;
+	if (ret < 0) {
+		/* fw61d/wm0: no WM responder — the BSS-add command
+		 * (DEV_INFO_UPDATE) times out; tolerating keeps the vif
+		 * addable and the interface openable (the radio stays dead
+		 * until the open WM owns runtime commands).
+		 */
+		dev_warn(dev->mt76.dev,
+			 "wm0: add_interface bss_add tolerated (err %d)\n", ret);
+		ret = 0;
+	}
 
 	vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
 	if (phy->chip_cap & MT792x_CHIP_CAP_RSSI_NOTIFY_EVT_EN)

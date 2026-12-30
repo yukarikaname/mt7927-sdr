@@ -737,6 +737,19 @@
   before the restore modprobe (else wm0 keeps running — itx was left
   disconnected until the manual cycle).
 
+- **ftrace function_graph + funcgraph-retval is the fastest driver
+  locator (fw61c, 2026-12-30).** When a flow fails with -ETIMEDOUT but
+  no logged command matches, wrap it in `function_graph` (filter
+  `mt7925*`, retval on, 20 MB buffer): 49 trace lines pinned the
+  failing call exactly (add_interface → mac_link_bss_add → -110), no
+  rebuilds, no guesses. The Fedora kernel here has everything
+  (function_graph, funcgraph-retval, 252 mt7925 filter functions).
+- **ifup under wm0 reaches netdev UP (fw61d/e).** Production config:
+  the 14-command parse_response skip list + the add_interface bss_add
+  tolerance. ~21 s (five 3 s timeouts), zero reload cycles, NO-CARRIER
+  (radio dead until a WM responder). The enumerated command surface =
+  the FW-1 responder spec (kernel/mt7925e-wm0/README.md).
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum
