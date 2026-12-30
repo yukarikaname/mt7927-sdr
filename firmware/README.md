@@ -1330,6 +1330,22 @@ reference-comparison table in `docs/roadmap.md`).
     machine/RX path from the already-dumped sec-1 pages, then design
     the TX experiment — still offline until the next fire window.
 
+- **fw73 (2026-12-30): SCIF protocol decoded offline (TX half).** From
+  the fw71 sec-1 pages (`0xe0020000-0xe00217ff`) the SCIF UART wire
+  format is now fully specified in `docs/protocol.md` §8 and coded in
+  `firmware/proto/src/scif.rs`: 16-byte header (`0x44` magic, u16 time,
+  u16 len=7, u16 cmd, u16 seq, u16 crc, src/dst/msg), the non-reflected
+  CRC16 from `0xe0021318` (seed `0xffff`, check `0x7584`), API ids 0–7
+  (seq source split: 0/1/3/5/7 counter `+0x270`, 2/4/6 signed `+0x18`;
+  API 2 = cmd_wake, API 4 = SLP ack, API 5 = payload chunks), the
+  21-slot/28-byte queue at `0xe00264fc`, and the state machine
+  (`0xe00215ac`: states 2/3/6) + TX engine/callback flow (FIFO portal
+  `0x7c08f054`, free-space `0x7c08f048[23:16]`, MCR workaround
+  `0x7c08e010`, ctl_state `0x7c05b150 == 2`). The RX parser at
+  `0xe0021800+` remains undumped (only its log strings are visible).
+  Next: dump the RX page and design the first SCIF TX experiment for a
+  later fire window.
+
 - **fw72 (driver, 2026-12-30): vendor-mode gate + 6 GHz restored.**
   No wm0 image change: `mt7925_run_firmware` now branches on the RAM
   trailer `fw_ver` — `___wm` keeps the synthetic NIC_CAPA/CLC-skip/

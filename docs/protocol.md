@@ -202,3 +202,160 @@ A minimal open responder must implement: `NIC_POWER_CTRL`,
 `WSYS_CONFIG` fw-log tag. Everything else can be tolerated through
 capability bits. A responder that ships its own plaintext image can omit
 CLC and declare PLAIN regions.
+
+## 8. SCIF UART command channel (patch sec-1, decoded 2026-12-30)
+
+The WM↔patch command transport is a SCIF UART in register space, not a
+DMA ring. Its firmware module is patch section 1 (`0xe0020000`, 224
+KiB, `sys_patch_common_scif_uart.c`). The decoded TX half lives in
+`0xe0020000-0xe00217ff` (the RX parser starts at `0xe0021800` and was
+not in the dumped page). Host-side codec:
+`firmware/proto/src/scif.rs`.
+
+### 8.1 Transport registers and callbacks
+
+| Register | Role |
+|:--|:--|
+| `0x7c08f02c` | irqmsk |
+| `0x7c08f048[23:16]` | TX FIFO free-space field (read before writing) |
+| `0x7c08f054` | TX FIFO portal (32-bit words) |
+| `0x7c08f05c` | status; bit 5 cleared during wake setup (`&~0x20`) |
+| `0x7c08e010` | MCR (workaround probe: ack packet + empty FIFO) |
+| `0x7c05b150` | ctl_state; TX callback returns unless it equals 2 |
+| `0x70013014` bit 9 | `otherOn` (link peer powered) |
+| `0x7c08f014` / `0x7c08f044` | `|= 0xff00` during wake setup |
+
+Wake setup (`api 1`) also asserts `(1<<30)` in `0x7c08f040` handling
+and starts the `cmd_wake` exchange (see 8.4). The FIFO write helper at
+ROM `0x813c6a` (trampoline at `0x813d84`) waits on the free-space
+field and pushes words to `0x7c08f054`.
+
+### 8.2 Software queue at `0xe00264fc`
+
+The patch keeps a 21-slot ring in its own SRAM (`SCIF_RAM_BASE`):
+
+```
++0x00 u32 state        (0 uninit, 2 wake ready, 3 sleep armed, 6 ack sent)
++0x14 u32              (power/control scratch)
++0x18 i16 seq seed     (used directly by APIs 2/4/6; not incremented here)
++0x20 u8  wake arg     (passed to ROM 0x80c61c in the wake step)
++0x21 u8  TX index     (consumer; read by TX engine, TX callback, states 3/6)
++0x22 u8  RX/enqueue index (producer; advanced mod 21 after enqueue)
++0x24 ... 21 slots × 28 bytes
++0x270 u16 seq counter (post-incremented by APIs 0/1/3/5/7)
++0x272 u16 expected RX seq (reset on reset/wake/ack transitions)
+```
+
+Each 28-byte slot (`SCIF_SLOT_BASE + idx*0x1c`):
+
+```
++0x00 u32 pending/tick  (set from tick getter; queue_full when non-zero)
++0x04 u32 reserved
++0x06 u16 progress      (bytes pushed to TX FIFO; zeroed at enqueue)
++0x08 16B packet header (below)
++0x18 u32 payload ptr   (cmd 5 out-of-band payload descriptor; zeroed at enqueue)
+```
+
+### 8.3 Packet header (16 bytes, LE)
+
+```
+off  size  field
+0    1     magic = 0x44
+1    2     time  (low 16 bits of tick getter; header bytes 1..3)
+3    2     len   (constant 7 on every enqueue-path packet; bytes 3..5)
+5    1     zero
+6    2     cmd   (API id 0..7)
+8    2     seq
+10   2     crc   (CRC16 over bytes 0..12 with crc field zero)
+12   1     src   (0 from enqueue path; outside CRC)
+13   1     dst   (0 from enqueue path; outside CRC)
+14   2     msg   (0 from enqueue path; outside CRC)
+```
+
+The CRC routine at `0xe0021318(ptr, len, seed=0xffff)` is
+non-reflected and not a standard named CRC:
+
+```
+x = ((crc >> 8) ^ byte) & 0xff
+x ^= x >> 4
+crc = ((crc << 8) ^ x ^ ((x << 5) & 0xff)) & 0xffff
+```
+
+Check value: `crc("123456789") = 0x7584`.
+
+The TX engine writes only the first 12 bytes for APIs other than 5,
+and 16 header bytes plus appended payload (up to `0xdc` bytes per TX
+FIFO chunk) for API 5. The TX engine also packs a 32-bit sideband
+"command word" for ROM hook `0x81d412` (arg `0x50012`): high 16 bits =
+header bytes 0..2 (magic+time low), low 16 bits = `cmd<<12 | src<<8 |
+dst<<4 | (msg & 0xf)`.
+
+### 8.4 API ids and enqueue rules (`0xe00213c2`)
+
+| API | Meaning | Seq source | Side effects |
+|:--|:--|:--|:--|
+| 0 | generic command | `+0x270` counter | — |
+| 1 | wake setup | `+0x270` counter | sets queue state 2 |
+| 2 | `cmd_wake` | signed `+0x18` | caller sets state 3 after enqueue; `0x7c08f014/044 |= 0xff00` |
+| 3 | generic command | `+0x270` counter | — |
+| 4 | SLP/ack reply (arg 1) | signed `+0x18` | state 3 enqueues it when TX slot empty, then state 6 |
+| 5 | command + payload | `+0x270` counter | 16-byte header + up to `0xdc` bytes from payload descriptor |
+| 6 | signed-seq command | signed `+0x18` | — |
+| 7 | generic command | `+0x270` counter | — |
+
+Enqueue rejects `api > 7`; if the slot at `+0x22` is non-zero it logs
+`[W] tx_queue_full. reset:%d`, calls reset (`0xe002048e`), zeroes
+expected RX seq, and calls `0xe002074e(1)`. Otherwise it zeroes the
+header, fills magic/time/len/cmd/seq, computes the CRC over 12 bytes,
+clears progress and payload pointer, optionally notifies the callback
+(when arg is non-zero), logs the enqueue, and advances `+0x22` mod 21.
+
+Sequence rules: APIs 0/1/3/5/7 post-increment the shared counter at
+`+0x270`; APIs 2/4/6 use the signed halfword at `+0x18` as-is.
+
+### 8.5 TX state machine (`0xe00215ac`) and engine (`0xe0020f04`)
+
+- state step arg 1 (`wake`): allowed only when queue state is 1 or 2
+  (otherwise logs `[scif][w] ignore cmd_wake. sta:0x%x`); passes
+  `+0x20` to ROM `0x80c61c(0, arg)`, ORs `0xff00` into `0x7c08f014` and
+  `0x7c08f044`, enqueues API 2 (arg 1), sets state 3, zeroes 10 bytes
+  at `0xe00264f0`, clears bit 5 of `0x7c08f05c`.
+- arg 2: resets state to 2, zeroes `0xe00264f0` (10 bytes), falls into
+  state 6 handling.
+- arg 3 (`sleep/ack`): if state != 3 logs `dropping slp cmd, stat:%d`;
+  if the slot at TX index has a non-zero pending/tick field logs
+  `dropping slp cmd, stat:%d, txEmpty:%d`. When slot is empty it
+  enqueues API 4 (arg 1), sets state 6, zeroes expected RX seq.
+- arg 6: if state == 3, takes ctl_state, advances TX index mod 21 via
+  `0xe0020dbc`, and calls the TX engine.
+
+TX engine `0xe0020f04`: returns if ctl_state != 2 (except when queue
+state == 3 or slot cmd is 1/4); logs `[scif][w] Tx pending...` or
+`Buffer busy`; special workaround when cmd 2/6 has total length 0xc and
+`0x7c08f048` free-space field is zero and MCR `0x7c08e010` is set —
+logs `[workaround] MCR:0x%x, ack packet & tx fifo is empty. assume tx
+done and tx next packet`, advances TX index and treats the packet as
+sent. Normal path acquires the lock, logs `[scif] Tx: time len cmd seq
+crc src dst msg, i[..]`, invokes the command-word hook, writes the
+12/16-byte header (and cmd 5 payload chunks) to the TX FIFO portal,
+accumulates progress in slot `+0x06`, then arms a 300 ms timer and a
+100 ms timer (`0x81cc9a` / `0x81cc52`).
+
+TX callback `0xe00211aa`: requires `ctl_state == 2` (else logs
+`[scif][w] state: %d != INIT, return`); checks the slot at TX index,
+logs `[scif]Tx callback: cmd[%d] seq[%x] i/t[%x/%x]`, completes the
+slot when `progress >= header_len + 4`, advances TX index, and pumps
+the next slot. Alert `api 1`/`api 4` handling behaves the same way.
+
+### 8.6 RX expectations (code not yet dumped)
+
+Strings at `0xe0021700-0xe00217ff` document the RX parser: it logs
+`[scif] Rx: time[0x%x] len[0x%x] cmd[0x%x] seq[0x%x] crc[0x%x]`, uses
+`invalid size of cmd. drop all.` / `invalid size of  packet. ignore.`,
+checks expected vs received seq (`seq: exp[0x%d] rel[0x%d]`), validates
+the checksum (`checksum check fail: real:`), enforces a retry limit
+(`[W] rx retry limit exceed!!`), rejects `cmd_wake` outside states 1/2
+(`ignore cmd_wake. sta:0x%x`), and logs `dropping slp cmd, stat:%d[, txEmpty:%d]`.
+The responder must expect the same 16-byte header/CRC format for
+inbound frames; exact RX slot layout remains a future dump target
+(`0xe0021800-0xe00224ff`).

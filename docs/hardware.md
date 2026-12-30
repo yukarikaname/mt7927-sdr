@@ -376,3 +376,25 @@ Next: decode the SCIF state machine/RX path from the dumped sec-1 pages
 - Command payloads in ULM2 under wm0: the RX2/RX3 payload region
   reads ZERO — CIDX=39 is pre-fill management, not received data
   (the patch reads host TX15 over PCIe directly).
+
+**fw73 addendum (2026-12-30) — SCIF wire protocol decoded offline
+(fw71 pages, no fire).** The decrypted sec-1 pages `0xe0020000-
+0xe00217ff` yield the full TX half of the SCIF UART command channel
+(`sys_patch_common_scif_uart.c`; host codec in `firmware/proto/src/
+scif.rs`, spec in `docs/protocol.md` §8). Key facts:
+
+| Piece | Decoded value |
+|:--|:--|
+| queue struct | `0xe00264fc`: state u32 at `+0x00`, TX idx byte `+0x21`, RX/enqueue idx `+0x22`, 21 slots × 28 B at `+0x24`, seq counter u16 `+0x270`, expected RX seq `+0x272`, signed seq seed `+0x18` |
+| slot | `+0x00` pending/tick, `+0x06` u16 TX progress, `+0x08` 16-byte header, `+0x18` payload ptr (cmd 5) |
+| wire header | `44` magic, u16 time (bytes 1..3), u16 len=7 (bytes 3..5), u8 zero, u16 cmd, u16 seq, u16 crc, u8 src, u8 dst, u16 msg |
+| CRC | `0xe0021318`: seed `0xffff`, `x=((crc>>8)^b)&0xff; x^=x>>4; crc=((crc<<8)^x^((x<<5)&0xff))&0xffff`; check `0x7584` over `"123456789"` |
+| API ids | 0/1/3/5/7 use post-inc counter `+0x270`; 2/4/6 use signed halfword `+0x18`; API 1 sets state 2; API 2 = `cmd_wake`; API 4 = SLP/ack reply (state 3 → 6); API 5 appends ≤0xdc B payload chunks after a 16-byte header |
+| state machine | `0xe00215ac`: state 1 wake allowed in state 1/2, writes `0xff00` into `0x7c08f014/044`, enqueues API 2, state→3; state 3 sends API 4 then state→6 when TX slot empty; state 6 advances TX idx mod 21 and pumps `0xe0020f04` |
+| TX engine | `0xe0020f04`: logs Tx, packs 32-bit sideband word (`cmd<<12|src<<8|dst<<4|msg[3:0]`, high16 = magic+time byte) for hook `0x81d412(0x50012,word)`, writes 12/16 bytes + payload via fifo writer `0x813c6a` trampoline `0x813d84` to `0x7c08f054` (space = `0x7c08f048[23:16]`), arms 100/300 ms timers; MCR `0x7c08e010` workaround for cmd 2/6 |
+| TX callback | `0xe00211aa`: requires ctl_state `0x7c05b150 == 2`; logs cmd/seq i/t, completes when progress ≥ header_len+4, advances TX idx, pumps next |
+| RX parser | `0xe0021800+` not yet dumped; strings show Rx log, size checks, seq exp/rel, CRC fail, retry limit, `ignore cmd_wake` unless state 1/2, `dropping slp cmd` |
+
+Next: dump sec-1 `0xe0021800-0xe00224ff` and run a minimal SCIF TX
+experiment (register writes `0x7c08f014/044`, packet via FIFO, watch
+queue state/timers) in a later fire window.

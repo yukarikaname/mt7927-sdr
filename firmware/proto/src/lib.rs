@@ -1,6 +1,6 @@
 //! mt7927-fwproto — host-side core of the MT7927/MT6639 open firmware.
 //!
-//! Two modules:
+//! Three modules:
 //!
 //! - [`image`]: the connac2 RAM-image file format (region data || marker ||
 //!   region table || trailer), decoded from the vendor `WIFI_RAM_CODE_MT6639_2_1.bin`
@@ -10,6 +10,9 @@
 //!   headers, MCU->host rxd parsing, download-mode derivation), transcribed
 //!   from docs/protocol.md and the vendor driver (local analysis
 //!   material in the gitignored `research/` tree).
+//! - [`scif`]: the patch-internal SCIF UART command channel (16-byte
+//!   header, custom CRC16, API ids, queue/state constants), transcribed
+//!   from the decrypted patch sec-1 pages (docs/protocol.md §8).
 //!
 //! The on-chip responder itself lives in `firmware/wm0/` (no_std,
 //! riscv32imac); this crate is plain std so `cargo test` covers it on the
@@ -20,3 +23,4 @@
 
 pub mod cmd;
 pub mod image;
+pub mod scif;

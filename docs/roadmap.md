@@ -301,6 +301,17 @@ mismatch=0, S1/S2/S3 word-identical (0 changes) — the patch's SCIF
 state does not advance/time out while the WM side is silent.
 0x70013014 = 0x300 (bit9 "otherOn" set); 0x7c08f000 block is two
 identical 32-word mirror copies; 0xe00264c0 block all zero.
+**fw73 UPDATE (2026-12-30) — SCIF TX protocol decoded offline.**
+Sec-1 pages `0xe0020000-0xe00217ff` yield the full SCIF packet wire
+format (16-byte header with `0x44` magic, u16 time/len=7/cmd/seq/crc
+and src/dst/msg outside the CRC), the custom CRC16 at `0xe0021318`
+(check `0x7584`), API ids 0–7 with counter vs signed seq split, the
+21-slot queue at `0xe00264fc`, and the state machine/TX engine
+(`0xe00215ac`/`0xe0020f04`/`0xe00211aa`) over the FIFO portal
+`0x7c08f054`. Codec + unit tests: `firmware/proto/src/scif.rs`;
+spec: `docs/protocol.md` §8. RX parser `0xe0021800+` still needs a
+dump; FW-1 SCIF responder implementation is next once a fire window is
+allowed.
 **fw72 UPDATE (2026-12-30) — vendor-mode driver gate restores 6 GHz
 Wi-Fi (Band 4, 50 channels; lab 6 GHz association verified), but NOT
 the IQ SDR path: 6 GHz IQ capture still requires FW-1/tuning (items 1
