@@ -710,6 +710,22 @@
   counter = 0 in every fire — the fw0s "markers land without priming"
   precedent generalizes to 3080-word dumps.
 
+- **Driver hooks must TOLERATE, never SKIP (fw59 regression,
+  2026-12-30).** The unconditional set_eeprom skip broke the VENDOR
+  flow (efuse never loads → SCAN_REQ 0x20016 timeouts → WiFi down,
+  "connected (local only)" + NO-CARRIER). The tolerate pattern (call →
+  warn → err=0) is correct both ways: vendor succeeds silently, wm0
+  times out once (3 s) and proceeds. Recovery = .bak-fw58 .ko
+  rollback + module reload + NM restart. Hook inventory + build
+  recipe: kernel/mt7925e-wm0/README.md.
+- **The wm0 probe now reaches phy+netdev registration (fw59b).**
+  Every WM-responder command in the mac_reset path is tolerated
+  (EFUSE_CTRL 0x2002d, SET_DBDC_PARMS 0x20028, SET_DOMAIN_INFO
+  0x20015, BAND_CONFIG 0x20008). The remaining reload cycle:
+  DEV_INFO_UPDATE 0x20001 from mt7925_mcu_add_bss_info (wait_resp,
+  return ignored) → mt76 recovery → patch reload. ifup needs that
+  wall down too.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum

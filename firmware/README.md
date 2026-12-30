@@ -1077,6 +1077,29 @@ reference-comparison table in `docs/roadmap.md`).
      graphs, the remaining patch pages). The dump channel + survey
      method + disassembly pipeline are banked for it.
 
+- **fw59/fw59b (2026-12-30): the driver-side probe wall — TOLERATE
+  hooks push the wm0 probe to phy+netdev registration; the DEV_INFO
+  wall (0x20001) remains.** The fires' endless "Message 0002002d
+  timeout → patch reload" loop traced to the UNHOOKED set_eeprom call
+  in `mt7925e_mac_reset` (pci_mac.c:140 — init.c's hook covers the
+  other path). fw59 hooked the full WM-responder command set:
+  set_eeprom, set_dbdc, set_channel_domain, set_rts_thresh (command
+  IDs decoded: 0x2002d EFUSE_CTRL, 0x20028 SET_DBDC_PARMS, 0x20015
+  SET_DOMAIN_INFO, 0x20008 BAND_CONFIG, 0x20016 SCAN_REQ, 0x20001
+  DEV_INFO_UPDATE). **fw59's regression lesson**: the first cut made
+  set_eeprom an unconditional SKIP — under the vendor WM the efuse
+  never loaded → SCAN_REQ timeouts → WiFi down ("connected (local
+  only)"). Recovery: .bak-fw58 rollback + reload + NM → associated.
+  fw59b switched both set_eeprom sites to TOLERATE (try → warn →
+  err=0): vendor flow unaffected (calls succeed), wm0 probe runs the
+  full mac_reset path — **phy30 + netdev register under wm0** ("renamed
+  from wlan0"), capture intact. The remaining reload trigger:
+  DEV_INFO_UPDATE (0x20001) from `mt7925_mcu_add_bss_info`
+  (wait_resp=true, return ignored) → mt76 recovery → patch reload.
+  Fixing it needs a wed/timeout-tolerance design in the BSS-info path.
+  Patched files extracted to kernel/mt7925e-wm0/ (hook inventory +
+  build/install recipe + the regression lesson).
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

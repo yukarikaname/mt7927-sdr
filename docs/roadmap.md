@@ -92,7 +92,11 @@ whole WiFi MAC/PHY.
    streaming), (b) dynamic RE of the WM→patch event interface (the
    vendor's real path; FW-1-adjacent cost). Also blocked: any
    ifup-dependent refill — the probe loops on a 0x2002d timeout
-   under wm0, the netdev never reaches "ready".
+   under wm0, the netdev never reaches "ready". **(fw59/fw59b
+   update: the driver-side hooks now tolerate the whole mac_reset
+   command set — phy+netdev register under wm0; the remaining
+   reload cycle is DEV_INFO_UPDATE 0x20001 in the BSS-info sync;
+   kernel/mt7925e-wm0/ holds the hook inventory.)**
    Ring-mode host reads still alias while CR0.EN=1 (documented hazard) —
    the bounded trigger→disarm→read cycle avoids it.
 3. **Capture timing / strong signals — RULED OUT as the blocker.**
