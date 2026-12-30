@@ -33,6 +33,23 @@
 
 ## Firmware image hazards
 
+- **SCIF register state persists across fires (fw76, 2026-12-30).** The
+  chip is not power-cycled across rmmod/modprobe/diskless cycles: fw75's
+  wake writes (`0x7c08f014/044=0x0000ff3f`) and status reactions
+  (`0x70=0x000000ff`, `0x78=4`) were still present in fw76's fresh
+  baseline. Any SCIF experiment must snapshot first and account for
+  residual state; a "no diff" result on already-set values proves
+  nothing (fw76's wake leg looked inert for exactly this reason).
+- **The fw75 "wake coupling ch0→ch3" claim is UNSUBSTANTIATED (fw76
+  correction).** fw76's wake RMW changed nothing, but ch2/ch3 were
+  already `0xff3f` from fw75 — confounded. fw75's flip was either real
+  coupling or boot-time init. Clean test pending: write a single channel
+  with a different value.
+- **TX bytes reach RX-side status latches (fw76).** After the 4-word
+  portal write, `0x7c08f058/d8` latched `0x0c` (= the 12-byte SCIF
+  header length) and `0x7c08f078/f8` became `0x44000014` (`0x44` = the
+  frame's magic byte) — a hardware TX→RX loopback or RX latch, stable
+  across 64 polls and 2 probe rounds (one-shot, not fluctuating).
 - **The `0x7c08f000` SCIF block is four coupled channels, stride 0x40,
   two types (fw75, 2026-12-30).** Types A (`0xf000/0xf080`: wake `+0x14`,
   `+0x00=0x34`) and B (`0xf040/0xf0c0`: wake `+0x04`, TX portal `+0x14`,

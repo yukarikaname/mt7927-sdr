@@ -456,5 +456,14 @@ stride 0x40, types A/B** (protocol.md §8.10); writing wake on ch0/ch1
 flipped ch2/ch3 too, and the RX-status registers `0x7c08f070/f8`
 reacted to the TX (status/latch, not data portals). Free-space
 `0x7c08f048[23:16]` stays 0 regardless — the TX-engine workaround
-condition is unreliable on this block. Next: isolate which leg causes
-the `+0x30/+0x38` reactions, then probe the RX-side registers.
+condition is unreliable on this block. **fw76 RESULT (fired 2026-12-30):** per-leg diffs S0→S1 (init) = 0,
+S1→S2 (wake) = 0, S2→S3 (tx) = 4 — the TX leg alone moves
+`0x7c08f058/d8: 0→0x0c` (12 = SCIF header length) and
+`0x7c08f078/f8: 4→0x44000014` (0x44 = the frame magic — RX-side latch
+reacts to TX bytes; one-shot, constant across 64 polls). SCIF register
+state **persists across fires** (fw75's wake writes were fw76's
+baseline), which also unsubstantiates fw75's "wake coupling ch0→ch3"
+claim (confounded — already-set values can't show diffs). `0x7c08f074`
+read for the first time: steady `0x00ff0000`. Next: single-channel wake
+write (coupling test), frame-variation TX (parser/loopback
+confirmation), wake-register clear (pristine baseline).

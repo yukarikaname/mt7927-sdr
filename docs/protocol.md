@@ -644,4 +644,44 @@ fw75, expected words `07123444 00000000 28ea0000 00000000`). Then:
 86 probe / 87 poll / 88 done; `st[100]` = word index in the current
 phase; `st[107]` = mismatches. `build/fire/fw76.sh` prints per-leg diff
 counts (S0→S1, S1→S2, S2→S3 of 64 words each). Packed image 3272 B
-(code 2908 B < `0x3d10` budget). Awaiting a fire window.
+(code 2908 B < `0x3d10` budget).
+
+**fw76 RESULT (fired 2026-12-30, 0 mismatches, `st[96]=88`).** Per-leg
+diffs: **S0→S1 (init) = 0, S1→S2 (wake) = 0, S2→S3 (tx) = 4**. The four
+TX-leg changes (type B ch1, mirrored on ch3):
+
+| Register | S0-S2 | S3 (post-TX) | Note |
+|:--|:--|:--|:--|
+| `0x7c08f058` / `0x7c08f0d8` | `0x00000000` | `0x0000000c` | 12 = the SCIF **header length** — hypothesis: the hardware parser latched the parsed packet size |
+| `0x7c08f078` / `0x7c08f0f8` | `0x00000004` | `0x44000014` | `0x44` = the SCIF **magic byte** (our frame's first byte) — the RX-side status reacted to transmitted bytes: hardware TX→RX loopback or an RX latch; `0x14` (20) unexplained |
+
+Read-only probes (2 rounds, identical — latched, not fluctuating):
+`0x7c08f070=0x000000ff`, **`0x7c08f074=0x00ff0000` (first-ever read,
+steady)**, `0x7c08f078=0x44000014`, `0x7c08f058=0x0000000c`,
+`0x7c08f048=0x10001000`. RX echo poll: `0x7c08f078` ×32 and
+`0x7c08f070` ×32 both **constant** — the reaction is a one-shot latch,
+no ongoing MCU-less echo. Final: queue state 1, RX buffer untouched
+(`0xe0026774=0`), wake registers `0x0000ff3f` — MCU dormant as
+expected.
+
+**Two corrections to fw75:**
+
+1. **SCIF register state persists across fires** (the chip is not
+   power-cycled across rmmod/modprobe): fw76's S0 baseline already
+   contained fw75's writes (`0x14/044/094/0c4=0x0000ff3f`,
+   `0x70/0f0=0x000000ff`, `0x78/0f8=0x00000004`). Experiments must
+   snapshot-then-act and account for residual state.
+2. **The fw75 "wake coupling ch0→ch3" conclusion is UNSUBSTANTIATED.**
+   fw76's wake RMW (same values) changed nothing — but that is
+   confounded: ch2/ch3 were already `0xff3f` from fw75, so no write can
+   show a diff. fw75's ch2/ch3 flip was either real coupling or
+   boot-time initialization by the driver/ROM in that boot; fw76 cannot
+   distinguish. A clean coupling test needs a single-channel write with
+   a *different* value (e.g. write only `0x7c08f094` and watch ch0/1) —
+   a candidate for the next fire.
+
+Next probe candidates (one variable per fire): (a) single-channel wake
+write to test coupling direction; (b) vary the TX frame (12 bytes
+instead of 16; different magic) and watch `0x7c08f058/078` to confirm
+the parser/loopback hypotheses; (c) try clearing the wake registers to
+restore a pristine baseline.

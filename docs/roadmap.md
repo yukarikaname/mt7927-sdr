@@ -331,10 +331,13 @@ registers. **FW75 FIRED (2026-12-30): the WM-side SCIF hardware path is
 proven** — TX portal accepted the frame (counter `0x7c08f058`: 0→4),
 firmware CRC16 matched, wake RMW + queue init verified, otherOn set;
 and `0x7c08f000` decoded as four coupled SCIF channels (stride 0x40,
-types A/B; §8.10). Next probe staged as **fw76/wm0 v71**: per-leg
-snapshots (S0-S3) isolating init vs wake vs portal effects on
-`0x7c08f070/f8`, first-ever read-only probe of `0x7c08f074`, and a
-32x32 RX echo poll (protocol.md §8.11) — awaiting a fire window.
+types A/B; §8.10). **fw76 FIRED (2026-12-30):** per-leg isolation clean — init and wake
+legs produce ZERO diffs; the TX leg alone moves `0x7c08f058/d8→0x0c`
+(= 12-byte header length) and `0x7c08f078/f8→0x44000014` (magic-byte
+RX latch; one-shot). SCIF registers **persist across fires** (fw75's
+writes were fw76's baseline), unsubstantiating the fw75 wake-coupling
+claim (protocol.md §8.11). Next: single-channel coupling test,
+frame-variation TX probe, wake-register clear.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`
