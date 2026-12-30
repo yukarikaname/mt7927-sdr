@@ -508,12 +508,22 @@
 //! deterministic patch-code writes through uninitialized pointers, not
 //! DMA.
 //! v80 (fw85): fw84 + a post-engine RE-DISARM (CR0=IDLE again), delay,
-//! then a second-pass re-read/rewrite of the post-engine words
-//! ([43..57)) so the dump lands clean; the first-pass values are kept
-//! for comparison at [57..71). Expected clean post-engine: slot
-//! progress word1 = 0x000c0000 (+12 bytes), f058 +3 words, f078 +12
-//! bytes, queue state 1, pending still 1 (no TX-complete IRQ under
-//! wm0). Magic 0xDE793C00, gen marker 0x00510080, 72 words.
+//! then a second-pass re-read/rewrite of the post-engine words. Fired
+//! 2026-12-30: full sequence completed (st[96]=147, no traps, wm0
+//! alive) but the post-init register reads and all post-engine words
+//! returned the f32-range [1.4,1.9] 0x3fcx3fxx pattern IDENTICAL
+//! across both passes, while the pre-init and post-init SRAM/ULM2
+//! reads stayed clean — three candidates (broken read path / active
+//! writer / window DMA sweep), protocol.md §8.19.
+//! v81 (fw86): the separation probe. Four checkpoints (A post
+//! init+disarm, B post slot-write, C post engine-call, D post
+//! re-disarm+delay), each logging 28 words: {queue state, irqmsk,
+//! f058, slot w0} read 3x with delays (within-checkpoint variation =
+//! active writer), a ring-idx control, a living-block self-test
+//! (st[91] write+read), a .bss self-test (PROBE_BSS), and the
+//! in-register verdict (queue read #1 == 1). Checkpoint B adds the
+//! 7-word slot readback + mismatch count (mirrored to st[107]).
+//! Magic 0xDE793D00, gen marker 0x00520081, 128 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -793,6 +803,11 @@ const MB: u32 = 0x0040_83c0;
 ///          142 engine call / 143 first-pass reads / 145 re-disarm /
 ///          146 second-pass rewrite / 147 done; st[121] done magic
 ///          0xDE793C00.
+/// v81 (fw86) reuses: st[96] = 148 start / 149 init / 150 disarm /
+///          151 CP-A / 152 slot write / 153 CP-B / 154 engine /
+///          155 CP-C / 156 re-disarm / 157 CP-D / 158 done;
+///          st[107] = CP-B slot-readback mismatch count (mirrored);
+///          st[121] = done magic 0xDE793D00.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -931,6 +946,7 @@ static mut HB: u32 = 0;
 /// reads it — exceptions take the record+restore+mret path when armed
 /// and park when clear (production semantics).
 static mut TEST_ARM: u32 = 0;
+static mut PROBE_BSS: u32 = 0; // fw86 (v81): .bss self-test word
 
 /// Mailbox one-shot diagnostic slot (stride-8: the dead slots are
 /// pair-aliased, fw0v — slot k = 0x004083c0 + 8k, a distinct physical
@@ -982,6 +998,45 @@ unsafe fn scif_f000_snap(out: *mut u32, mism: &mut u32) {
         if o.read_volatile() != v {
             *mism += 1;
         }
+    }
+}
+
+/// fw86 (v81): one stability-probe checkpoint — 28 words at `out`:
+/// [0..4) queue state 0xe00264fc read 3x (1<<16 spin delays between),
+/// [4..8) irqmsk 0x7c08f02c 3x, [8..12) 0x7c08f058 3x, [12..16) slot
+/// w0 0xe0026520 3x; [16] ring idx 0x0220855c (control); [17] living
+/// block self-test (write+read st[91] = 0x004178ac); [18] .bss
+/// self-test (PROBE_BSS); [19] verdict (queue read #1 == 1);
+/// [20..28) zeros (checkpoint B fills [20..27] with the slot
+/// readback and [27] with the mismatch count — done by the caller).
+unsafe fn probe_checkpoint(out: *mut u32) {
+    let addrs = [0xe002_64fcu32, 0x7c08_f02c, 0x7c08_f058, 0xe002_6520];
+    let mut q1 = 0u32;
+    for (g, &a) in addrs.iter().enumerate() {
+        for r in 0..3u32 {
+            stw(100, g as u32 * 3 + r);
+            let v = (a as *const u32).read_volatile();
+            wr(out.add(g * 4 + r as usize), v);
+            if g == 0 && r == 0 {
+                q1 = v;
+            }
+            for _ in 0..(1 << 16) {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    wr(out.add(16), (0x0220_855c as *const u32).read_volatile());
+    // Living-block self-test (st[91] = 0x004178ac).
+    wr(0x0041_78ac as *mut u32, 0xA5A5_A5A5);
+    wr(out.add(17), (0x0041_78ac as *const u32).read_volatile());
+    // .bss self-test.
+    unsafe {
+        PROBE_BSS = 0x5A5A_A5A5;
+    }
+    wr(out.add(18), unsafe { PROBE_BSS });
+    wr(out.add(19), (q1 == 1) as u32);
+    for i in 20..28 {
+        wr(out.add(i), 0);
     }
 }
 
@@ -1355,7 +1410,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_004e); // generation v57 (fw85)
+    stw(6, 0x2000_004f); // generation v58 (fw86)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1685,45 +1740,30 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw84 (v79): THE FIRST RESPONDER TRANSACTION. fw83 left the
-    // patch SCIF subsystem fully initialized with the MCU dormant
-    // (queue state 1, ctl_state 2, hooks installed). v79 drives one
-    // transaction through the patch's own TX engine:
-    //   (1) silent init (notify no-op + pointer scratch, fw83's
-    //       returning context) and the post-call capture disarm;
-    //   (2) after-init readback (slots, queue, ctl_state, irqmsk,
-    //       free space, status);
-    //   (3) manually write ONE 28-byte queue slot at 0xe0026520
-    //       (= 0xe00264fc + 0x24, TX idx 0): word0 pending=1, word1
-    //       progress/tick=0, words 2-5 = the API-0 header (time
-    //       0x1234, seq 0, CRC16 0x28ea — the proto-verified frame),
-    //       word6 payload ptr=0;
-    //   (4) call the TX engine 0xe0020f04 with gp = 0x02212800 (its
-    //       ctl_state==2 gate is satisfied; it logs, writes the 12-byte
-    //       header through the gp-0x122fc FIFO-writer hook, accumulates
-    //       slot progress and arms the 300/100 ms timers via the
-    //       ULM2 timer descriptors init saved at 0xe00264e4/e8/ec);
-    //   (5) read back the portal counters, free space, status, irqmsk,
-    //       queue state/tx-idx and the slot's progress/pending.
-    // Log: 72 words at 0x00414000 (host 0x094000, magic 0xDE793B00,
-    // gen 0x00500079): [0..8) header; [8..12) slots before; [12..16)
-    // queue before; [16..20) timers before; [20..24) logger/rxbuf/
-    // f058/irqmsk before; [24..28) slots after-init; [28..32) queue
-    // after-init; [32] ctl_state; [33] irqmsk; [34] f048; [35] f05c;
-    // [36] slot w0; [37] slot w1; [38..42) slot header words; [42]
-    // slot payload ptr; [43] queue+0x20 word before engine; [44] f058
-    // before; [45] f078 before; [46] f058 after; [47] f078 after;
-    // [48] f048 after; [49] f05c after; [50] queue state after; [51]
-    // queue+0x20 after; [52] slot w0 after; [53] slot w1 (progress)
-    // after; [54] slot header w2 after; [55] hook slot 0x02200504
-    // after; [56] done magic; [57..72) zeros.
+    // --- fw86 (v81): the four-checkpoint stability probe (protocol.
+    // md §8.19). fw85 left the post-init register reads and the
+    // post-engine words returning identical f32-range garbage while
+    // the pre-init and post-init SRAM/ULM2 reads stayed clean. v81
+    // separates the three candidates:
+    //   A: after init + disarm   B: after the slot write
+    //   C: after the engine call D: after the re-disarm + delay
+    // Each checkpoint logs {queue state, irqmsk, f058, slot w0} read
+    // 3x with delays (within-checkpoint variation = ACTIVE WRITER),
+    // a ring-idx control, a living-block self-test, a .bss
+    // self-test, and the in-register verdict (queue read #1 == 1 —
+    // mirrored to the living block via st[107] for the slot check).
+    // Checkpoint B adds the 7-word slot readback + mismatch count.
+    // Layout: 128 words at 0x00414000 (host 0x094000, magic
+    // 0xDE793D00, gen 0x00520081): [0..8) header; [8..36) CP-A;
+    // [36..64) CP-B (slot readback at [56..63), mismatch at [63]);
+    // [64..92) CP-C; [92..120) CP-D; [120] done magic; [121..128) 0.
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 136);
+    stw(96, 148);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3C00); // experiment magic
-    wr(dst.add(1), 0x0051_0080); // gen marker (v80/fw85)
+    wr(dst, 0xDE79_3D00); // experiment magic
+    wr(dst.add(1), 0x0052_0081); // gen marker (v81/fw86)
     wr(dst.add(2), 0x0221_2800); // gp base (region-1 base)
     wr(dst.add(3), 0xe002_0a9e); // feature dispatcher
     wr(dst.add(4), 0);
@@ -1731,32 +1771,12 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(6), 0);
     wr(dst.add(7), 0);
 
-    let slots = [0x0220_0504u32, 0x0220_051c, 0x0220_03a0, 0x0220_039c];
-    let qfields = [0xe002_64fcu32, 0xe002_6514, 0xe002_651c, 0xe002_676c];
-    let timers = [0xe002_64e4u32, 0xe002_64e8, 0xe002_64ec, 0xe002_64f0];
-
-    // before-reads
-    stw(96, 137);
-    for (i, &a) in slots.iter().enumerate() {
-        wr(dst.add(8 + i), (a as *const u32).read_volatile());
-    }
-    for (i, &a) in qfields.iter().enumerate() {
-        wr(dst.add(12 + i), (a as *const u32).read_volatile());
-    }
-    for (i, &a) in timers.iter().enumerate() {
-        wr(dst.add(16 + i), (a as *const u32).read_volatile());
-    }
-    wr(dst.add(20), (0x0220_0640 as *const u32).read_volatile()); // logger
-    wr(dst.add(21), (0xe002_6774 as *const u32).read_volatile()); // rxbuf
-    wr(dst.add(22), (0x7c08_f058 as *const u32).read_volatile()); // tx cnt
-    wr(dst.add(23), (0x7c08_f02c as *const u32).read_volatile()); // irqmsk
-
-    // silent-init pre-sets: notify -> ROM no-op; init pointer -> scratch
+    // silent-init pre-sets (fw83 recipe)
     wr(0x0220_0670 as *mut u32, 0x0080_eb6e);
     wr(0xe002_4038 as *mut u32, 0xe002_7368);
 
-    // call the dispatcher (api 0) — fw79's returning context
-    stw(96, 138);
+    // init call (fw79's returning context)
+    stw(96, 149);
     unsafe {
         core::arch::asm!(
             "addi sp, sp, -64",
@@ -1802,51 +1822,50 @@ pub unsafe extern "C" fn _start() -> ! {
             out("a1") _,
         );
     }
-    // return sentinel + capture disarm (fw83 recipe)
     stw(95, 0xCAFE);
-    stw(96, 139);
+    // disarm the capture engine (fw83 recipe)
+    stw(96, 150);
     wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
     for _ in 0..(1 << 18) {
         core::hint::spin_loop();
     }
 
-    // after-init readbacks
-    stw(96, 140);
-    for (i, &a) in slots.iter().enumerate() {
-        wr(dst.add(24 + i), (a as *const u32).read_volatile());
-    }
-    for (i, &a) in qfields.iter().enumerate() {
-        wr(dst.add(28 + i), (a as *const u32).read_volatile());
-    }
-    wr(dst.add(32), (0x7c05_b150 as *const u32).read_volatile()); // ctl_state
-    wr(dst.add(33), (0x7c08_f02c as *const u32).read_volatile()); // irqmsk
-    wr(dst.add(34), (0x7c08_f048 as *const u32).read_volatile()); // free space
-    wr(dst.add(35), (0x7c08_f05c as *const u32).read_volatile()); // status
+    // checkpoint A
+    stw(96, 151);
+    probe_checkpoint(dst.add(8));
 
-    // write ONE queue slot (TX idx 0) manually: the decoded 28-byte layout
-    stw(96, 141);
-    const SLOT0: u32 = 0xe002_6520; // 0xe00264fc + 0x24
+    // slot write (the fw84 transaction, TX idx 0)
+    stw(96, 152);
+    const SLOT0: u32 = 0xe002_6520;
     let slot_words = [
         1u32,        // +0x00 pending
         0,           // +0x04 progress/tick
-        0x0712_3444, // +0x08 header w0 (time 0x1234, magic 0x44, len 7)
+        0x0712_3444, // +0x08 header w0
         0,           // +0x0c header w1 (cmd 0)
-        0x28ea_0000, // +0x10 header w2 (seq 0, crc16 0x28ea)
-        0,           // +0x14 header w3 (src/dst/msg 0)
+        0x28ea_0000, // +0x10 header w2 (seq 0, crc 0x28ea)
+        0,           // +0x14 header w3
         0,           // +0x18 payload ptr
     ];
     for (i, &w) in slot_words.iter().enumerate() {
         wr((SLOT0 + i as u32 * 4) as *mut u32, w);
-        if i < 7 {
-            wr(dst.add(36 + i), w);
-        }
     }
 
-    // call the TX engine 0xe0020f04 (same context wrapper)
-    stw(96, 142);
-    wr(dst.add(43), (0xe002_651c as *const u32).read_volatile()); // queue+0x20
-    wr(dst.add(44), (0x7c08_f058 as *const u32).read_volatile());
-    wr(dst.add(45), (0x7c08_f078 as *const u32).read_volatile());
+    // checkpoint B (+ slot readback verification)
+    stw(96, 153);
+    probe_checkpoint(dst.add(36));
+    let mut mism = 0u32;
+    for (i, &w) in slot_words.iter().enumerate() {
+        let v = ((SLOT0 + i as u32 * 4) as *const u32).read_volatile();
+        wr(dst.add(56 + i), v);
+        if v != w {
+            mism += 1;
+        }
+    }
+    wr(dst.add(63), mism);
+    stw(107, mism); // mirrored to the living block
+
+    // engine call
+    stw(96, 154);
     unsafe {
         core::arch::asm!(
             "addi sp, sp, -64",
@@ -1891,51 +1910,29 @@ pub unsafe extern "C" fn _start() -> ! {
         );
     }
 
-    // first-pass after-engine readbacks (fw84: the TX engine call
-    // re-triggers the capture engine — these may land clobbered; keep
-    // them at [57..71) for comparison)
-    stw(96, 143);
-    wr(dst.add(46), (0x7c08_f058 as *const u32).read_volatile());
-    wr(dst.add(47), (0x7c08_f078 as *const u32).read_volatile());
-    wr(dst.add(48), (0x7c08_f048 as *const u32).read_volatile());
-    wr(dst.add(49), (0x7c08_f05c as *const u32).read_volatile());
-    wr(dst.add(50), (0xe002_64fc as *const u32).read_volatile());
-    wr(dst.add(51), (0xe002_651c as *const u32).read_volatile());
-    wr(dst.add(52), (SLOT0 as *const u32).read_volatile());
-    wr(dst.add(53), ((SLOT0 + 4) as *const u32).read_volatile());
-    wr(dst.add(54), ((SLOT0 + 16) as *const u32).read_volatile());
-    wr(dst.add(55), (0x0220_0504 as *const u32).read_volatile());
-    for i in 0..10 {
-        wr(dst.add(57 + i), dst.add(46 + i).read_volatile());
-    }
+    // checkpoint C
+    stw(96, 155);
+    probe_checkpoint(dst.add(64));
 
-    // fw85: RE-DISARM the capture engine (the TX engine call re-
-    // triggered it), settle, then rewrite [43..56) from a clean
-    // second pass.
-    stw(96, 145);
+    // final re-disarm + settle
+    stw(96, 156);
     wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
     for _ in 0..(1 << 20) {
         core::hint::spin_loop();
     }
-    stw(96, 146);
-    wr(dst.add(43), (0xe002_651c as *const u32).read_volatile());
-    wr(dst.add(44), (0x7c08_f058 as *const u32).read_volatile());
-    wr(dst.add(45), (0x7c08_f078 as *const u32).read_volatile());
-    wr(dst.add(46), (0x7c08_f058 as *const u32).read_volatile());
-    wr(dst.add(47), (0x7c08_f078 as *const u32).read_volatile());
-    wr(dst.add(48), (0x7c08_f048 as *const u32).read_volatile());
-    wr(dst.add(49), (0x7c08_f05c as *const u32).read_volatile());
-    wr(dst.add(50), (0xe002_64fc as *const u32).read_volatile());
-    wr(dst.add(51), (0xe002_651c as *const u32).read_volatile());
-    wr(dst.add(52), (SLOT0 as *const u32).read_volatile());
-    wr(dst.add(53), ((SLOT0 + 4) as *const u32).read_volatile());
-    wr(dst.add(54), ((SLOT0 + 16) as *const u32).read_volatile());
-    wr(dst.add(55), (0x0220_0504 as *const u32).read_volatile());
-    wr(dst.add(56), 0xDE79_3C00); // done magic
-    wr(dst.add(71), 0);
-    stw(121, 0xDE79_3C00);
-    stw(100, 72);
-    stw(96, 147);
+
+    // checkpoint D
+    stw(96, 157);
+    probe_checkpoint(dst.add(92));
+
+    // summary
+    wr(dst.add(120), 0xDE79_3D00); // done magic
+    for i in 121..128 {
+        wr(dst.add(i), 0);
+    }
+    stw(121, 0xDE79_3D00);
+    stw(100, 128);
+    stw(96, 158);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1953,7 +1950,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_004e);
+        stw(6, 0x2000_004f);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
