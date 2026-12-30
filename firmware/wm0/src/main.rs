@@ -556,10 +556,13 @@
 //! incl. the 0xe0054b6e flag) and 0xe0055000 (its high half,
 //! +0x29/+0x2b) — readback-verified, 3 x 1024 words + 8 header =
 //! 3080 (the proven cap). NO init call: no patch code runs, so no
-//! collateral writers. Done magic double-placed (st[121] + word [5],
-//! outside the observed collateral zones). Per-page progress tags
-//! (st[101] = page, st[100] = word) localize a bus fault. Magic
-//! 0xDE794200, gen marker 0x00570086.
+//! collateral writers. Fired 2026-12-30: all three pages dumped
+//! (0xe004xxxx/0xe005xxxx ARE WM-core readable) — but a fw90 block
+//! LEFTOVER tail (a cut that matched an earlier duplicate stw anchor)
+//! executed after the block and clobbered st[96]/st[100]/st[121]
+//! back to fw90's values plus 9 words of page 3. Removed in v87.
+//! v87 (fw92): the same dump, leftover removed, fresh magic
+//! 0xDE794300 / gen marker 0x00580087 (st[6] gen 0x20000055).
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -865,8 +868,9 @@ const MB: u32 = 0x0040_83c0;
 ///          190 page 0xe0054000 / 191 page 0xe0055000 / 192 done;
 ///          st[101] = page index, st[100] = word index within page
 ///          (a frozen pair localizes a bus fault), st[107] = mismatch
-///          count; done magic 0xDE794200 in st[121] AND window word
-///          [5]; log at 0x00414000, 3080 words.
+///          count; done magic in st[121] AND window word [5]; log at
+///          0x00414000, 3080 words. v87 (fw92) reuses the same
+///          phases; done magic 0xDE794300.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1471,7 +1475,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0054); // generation v63 (fw91)
+    stw(6, 0x2000_0055); // generation v64 (fw92)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1823,8 +1827,8 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     stw(96, 188);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4200); // experiment magic
-    wr(dst.add(1), 0x0057_0086); // gen marker (v86/fw91)
+    wr(dst, 0xDE79_4300); // experiment magic
+    wr(dst.add(1), 0x0058_0087); // gen marker (v87/fw92)
     wr(dst.add(2), 0xe004_3000); // page 1 base (config table)
     wr(dst.add(3), 0xe005_4000); // page 2 base (status low)
     wr(dst.add(4), 0xe005_5000); // page 3 base (status high)
@@ -1855,20 +1859,10 @@ pub unsafe extern "C" fn _start() -> ! {
     }
 
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4200);
-    stw(121, 0xDE79_4200);
+    wr(dst.add(5), 0xDE79_4300);
+    stw(121, 0xDE79_4300);
     stw(100, 3080);
     stw(96, 192);
-    wr(dst.add(2106), (0xe002_64fc as *const u32).read_volatile());
-    wr(dst.add(2107), (0xe002_6774 as *const u32).read_volatile());
-    wr(dst.add(2108), 0xDE79_4100); // done magic
-    for i in 2109..2117 {
-        wr(dst.add(i), 0);
-    }
-    stw(121, 0xDE79_4100);
-    stw(107, mism);
-    stw(100, 2117);
-    stw(96, 187);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1886,7 +1880,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0054);
+        stw(6, 0x2000_0055);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
