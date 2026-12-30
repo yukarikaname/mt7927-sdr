@@ -1100,6 +1100,28 @@ reference-comparison table in `docs/roadmap.md`).
   Patched files extracted to kernel/mt7925e-wm0/ (hook inventory +
   build/install recipe + the regression lesson).
 
+- **fw60 (2026-12-30): the reload cycle is GONE — the wm0 probe
+  stabilizes (phy + netdev, no patch-reload spam); the recovery
+  mechanism itself had to be rebuilt.** The loop's engine, traced:
+  `mt7925_mcu_parse_response` calls `mt792x_reset` on EVERY response
+  timeout (queue reset_work → full reset + fw reload). fw60 adds a
+  reset-SKIP list for the tolerated commands (EFUSE_CTRL,
+  SET_DBDC_PARMS, SET_DOMAIN_INFO, BAND_CONFIG, DEV_INFO_UPDATE,
+  BSS_INFO_UPDATE, SCAN_REQ — if/else form; the MCU_UNI_CMD() macro
+  is not a switch-case constant in this tree). The first attempt
+  (unconditional set_eeprom SKIP, fw59) had broken the vendor flow —
+  the TOLERATE pattern (call → warn → err=0) is the invariant: vendor
+  succeeds silently, wm0 times out once and proceeds. fw60 fire:
+  probe reaches phy32 + netdev with ZERO reload cycles (the 0x20001
+  timeout no longer re-triggers anything); vendor pre/post-verified
+  connected. **The recovery lesson**: the reload loop used to BE the
+  post-fire recovery (each cycle re-read the .xz, so the vendor WM
+  returned after `diskless_load unload`); with the loop killed, the
+  restore modprobe is a no-op and wm0 kept running (itx left
+  disconnected — recovered via the manual rmmod/modprobe cycle).
+  Fire restores now rmmod the chain first. ifup remains the next
+  wall (BSS/channel commands beyond the tolerance list).
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

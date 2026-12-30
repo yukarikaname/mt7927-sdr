@@ -726,6 +726,17 @@
   return ignored) → mt76 recovery → patch reload. ifup needs that
   wall down too.
 
+- **Every MCU response timeout queues a full reset (fw60,
+  2026-12-30).** `mt7925_mcu_parse_response` → `mt792x_reset` →
+  reset_work → fw reload — the engine behind the fires' endless
+  "timeout → Loading firmware patch" loops. The fw60 reset-SKIP list
+  (7 tolerated cids) stabilizes the wm0 probe (phy + netdev, zero
+  reload cycles). Corollary: the reload loop WAS the post-fire
+  recovery (cycles re-read the .xz → vendor WM returned after
+  unload); with it dead, fire restores MUST rmmod the driver chain
+  before the restore modprobe (else wm0 keeps running — itx was left
+  disconnected until the manual cycle).
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum
