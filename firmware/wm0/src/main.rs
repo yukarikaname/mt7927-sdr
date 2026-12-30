@@ -486,8 +486,16 @@
 //! silent-init pre-sets (notify slot to ROM no-op 0x80eb6e, init
 //! pointer slot 0xe0024038 to pool scratch). Adds the return sentinel
 //! st[95]=0xCAFE, a boot counter in st[93] (reset-loop detector) and
-//! a ring-idx pre-read. Log magic 0xDE793900, gen marker 0x004e0077,
-//! total 56 words.
+//! a ring-idx pre-read. Fired 2026-12-30: SILENT INIT WORKS — call
+//! returned, all four slots = predicted sec-1 addresses, queue state
+//! 1 clean. The window's 0x3fcx3fxx pattern = ICAP capture-engine DMA
+//! samples re-triggered by the init chain (static double-read).
+//! v78 (fw83): disarm the capture engine right after the call returns
+//! (ICAP_CR0 = IDLE 0x400 at 0x80023090 — the boot recipe; no CR0
+//! readback, post-init reads of the 0x8002 space can fault) so the
+//! after-reads land in a clean window. st[96] phases 128-135; a stuck
+//! 132 = the CR0 write faulted (0x8002 writes gated post-init). Magic
+//! 0xDE793A00, gen marker 0x004f0078, 56 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -752,6 +760,10 @@ const MB: u32 = 0x0040_83c0;
 ///          sentinel; st[93] = BOOT COUNTER (incremented every _start
 ///          pass — >1 at read time proves a reset loop); st[121] =
 ///          done magic 0xDE793900; log at 0x00414000, 56 words.
+/// v78 (fw83) reuses: st[96] = 128 start / 129 before / 130 calling /
+///          131 sentinel / 132 disarming (stuck = CR0 write faulted) /
+///          133 after-reads / 134 delayed / 135 done; st[95] sentinel,
+///          st[93] boot counter, st[121] done magic 0xDE793A00.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1314,7 +1326,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_004b); // generation v54 (fw82)
+    stw(6, 0x2000_004c); // generation v55 (fw83)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1644,7 +1656,7 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw82 (v77): silent init in fw79's RETURNING context. fw81
+    // --- fw83 (v78): silent init + post-call capture disarm. fw81
     // proved the call derails with the fw80 hardening (sentinel 0,
     // st[96] stuck at calling, no trap, heartbeat running) — and the
     // window's after-region held capture-engine sample data the call
@@ -1658,8 +1670,8 @@ pub unsafe extern "C" fn _start() -> ! {
     // Expected: the call RETURNS (sentinel), slots after = the four
     // sec-1 addresses, queue state 1 stable, no reset loop (st[93]=1),
     // ring idx unchanged (no-op took).
-    // Log: 56 words at 0x00414000 (host 0x094000, magic 0xDE793900,
-    // gen 0x004e0077): [0..8) header; [8..12) slots before; [12..16)
+    // Log: 56 words at 0x00414000 (host 0x094000, magic 0xDE793A00,
+    // gen 0x004f0078): [0..8) header; [8..12) slots before; [12..16)
     // queue before; [16..20) timers before; [20..24) logger/rxbuf/
     // f058/ring-idx before; [24..28) slots after; [28..32) queue
     // after; [32..36) timers after; [36..40) f4/f8/rxbuf/f058 after;
@@ -1669,10 +1681,10 @@ pub unsafe extern "C" fn _start() -> ! {
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 122);
+    stw(96, 128);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3900); // experiment magic
-    wr(dst.add(1), 0x004e_0077); // gen marker (v77/fw82)
+    wr(dst, 0xDE79_3A00); // experiment magic
+    wr(dst.add(1), 0x004f_0078); // gen marker (v78/fw83)
     wr(dst.add(2), 0x0221_2800); // gp base (region-1 base)
     wr(dst.add(3), 0xe002_0a9e); // feature dispatcher
     wr(dst.add(4), 0);
@@ -1685,7 +1697,7 @@ pub unsafe extern "C" fn _start() -> ! {
     let timers = [0xe002_64e4u32, 0xe002_64e8, 0xe002_64ec, 0xe002_64f0];
 
     // before-reads
-    stw(96, 123);
+    stw(96, 129);
     for (i, &a) in slots.iter().enumerate() {
         wr(dst.add(8 + i), (a as *const u32).read_volatile());
     }
@@ -1705,7 +1717,7 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(0xe002_4038 as *mut u32, 0xe002_7368);
 
     // call the dispatcher (api 0) — fw79 context: wm0 stack, IRQs as-is
-    stw(96, 124);
+    stw(96, 130);
     unsafe {
         core::arch::asm!(
             "addi sp, sp, -64",
@@ -1753,9 +1765,21 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     // return sentinel: proves the call returned to wm0
     stw(95, 0xCAFE);
+    stw(96, 131);
+
+    // fw83: DISARM the ICAP capture engine before the after-reads —
+    // the init chain re-triggered it and its sample DMA overwrites the
+    // window (fw82). CR0 = IDLE (0x400) is the boot's stop recipe; no
+    // CR0 readback (post-init 0x8002 reads can fault — the fw79
+    // heartbeat killer). A stuck st[96]=132 means the write faulted.
+    wr(0x8002_3090 as *mut u32, 0x400);
+    stw(96, 132);
+    for _ in 0..(1 << 18) {
+        core::hint::spin_loop();
+    }
 
     // after-reads
-    stw(96, 125);
+    stw(96, 133);
     for (i, &a) in slots.iter().enumerate() {
         wr(dst.add(24 + i), (a as *const u32).read_volatile());
     }
@@ -1777,7 +1801,7 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(45), (0x7c05_b150 as *const u32).read_volatile()); // ctl_state
 
     // delayed re-reads (evolution / spray watch)
-    stw(96, 126);
+    stw(96, 134);
     for _ in 0..(1 << 22) {
         core::hint::spin_loop();
     }
@@ -1785,15 +1809,15 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(47), (0xe002_6774 as *const u32).read_volatile());
     wr(dst.add(48), (0x7c08_f058 as *const u32).read_volatile());
     wr(dst.add(49), (0x0220_0504 as *const u32).read_volatile());
-    wr(dst.add(50), 0xDE79_3900); // done magic
+    wr(dst.add(50), 0xDE79_3A00); // done magic
     wr(dst.add(51), 0);
     wr(dst.add(52), 0);
     wr(dst.add(53), 0);
     wr(dst.add(54), 0);
     wr(dst.add(55), 0);
-    stw(121, 0xDE79_3900);
+    stw(121, 0xDE79_3A00);
     stw(100, 56);
-    stw(96, 127);
+    stw(96, 135);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1811,7 +1835,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_004b);
+        stw(6, 0x2000_004c);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
