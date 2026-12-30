@@ -1264,6 +1264,42 @@ reference-comparison table in `docs/roadmap.md`).
   windows (0xe0020000 / 0xe0020800 / 0xe0030800) and decode the ULM2
   reference = the FW-1 SERVICE "command location" RE step.
 
+- **fw70 (2026-12-30): sec-1 IDENTIFIED — the SCIF UART command
+  channel; the fw62-65 blindness is EXPLAINED (serial register-space
+  link, not memory).** v67 dumped the three sec-1 hit windows
+  (0xe0030800 / 0xe0020800 / 0xe0020000; 1018-1024/1024 nonzero,
+  mism=0, no hang). The head page is a string table:
+  `"%s()\n"`, **`"Feature_Patch_init"`, `"Feature_Function_Pointer_
+  Update"`, `"patch/common/cacheable/sys_patch_common_scif_uart.c"`**
+  — sec-1 = the **SCIF UART feature module**, init logging its own
+  names via a ROM printf-style API. The strings carry the full packet
+  protocol: `Tx/Rx: cmd[%x] seq[%x] crc[%x] src[%x] dst[%x] msg[%x]`,
+  TX/RX queues (`tx queue_full`, `Tx pending`), **power coordination
+  (`dropping slp cmd`, `ignore cmd_wake`)**, retry/timeout
+  (`tx/ack timeout`, `idle timeout`, `rx retry limit exceed`), seq
+  checks (`seq: exp[%d] rel[%d]`), an RX callback (`rxcb`), and an
+  `anti-poking timer`. Register map decoded from the code:
+  **0x7c08f02c = irqmsk, 0x7c08f054 = TX FIFO portal** (a 256-
+  iteration loop pushes an array word-by-word to the fixed offset),
+  **0x7c08f05c = status**, **0x7c08e010 = MCR** (the workaround log
+  names it), **0x7c05b150 = ctl_state** (scif reset() reads it),
+  **0x70013014 bit9 = "otherOn" = the LINK PEER's power state**,
+  0xe00264fc = the local SCIF state word. The e0030800 page = a
+  256-iteration memory-op engine calling ROM API slots (gp-table
+  thunks at ROM 0x843634-0x84363e = `lwgp a5,[gp-0x26xx]; c.jalr
+  a5`) with op selectors 0/2/0x10/0x11/0x115/0x116 over addresses
+  0x80000000 / 0x82000000 / 0x02200000 (ULM2) / 0xC4BEF41C, plus
+  blocks 0x09fa4000 / 0x40040000 / 0x40fbc000. The dense e00209d4
+  cluster = gp-relative function-pointer registration (sec-1
+  registering its own handlers). **FW-1 synthesis: fw23's MSIP
+  (patch asserts at boot) = the SIGNAL; SCIF = the PAYLOAD channel —
+  fw0s's "MCU→WM command delivery = MSIP" + fw62-65's memory
+  blindness + fw70's serial link = one mechanism. The FW-1 responder
+  must speak SCIF packets (cmd/seq/crc/src/dst/msg).** Next (fw71):
+  wm0 SCIF register snapshots ×3 bracketing the driver storm — prove
+  WM-core readability of 0x7c08e/f000 and capture the patch's SCIF
+  state (idle/timeout/reset behavior when the WM side stays silent).
+
   **FW-1 work items** (MT6639-specific addresses via ROM-dump RE,
   the gitignored local analysis dump `research/mt6639_rom_800000.bin`
   + `tools/rom_disasm.py`):

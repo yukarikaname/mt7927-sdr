@@ -254,7 +254,7 @@ image) — results in firmware/README.md.
 | patch SRAM 0x00900000–0x0090bfff | **DECRYPTED patch sec-0 code at runtime** (code-like: ptr 12–38/page) — the static-RE wall (file encryption) does NOT apply to this image |
 | patch SRAM 0x0090c000–0x0090ffff | dense data + string tables (debug/log messages: "AHB/ABP Bus Emit", "CONN OWNERSHIP API", "conninfra_bus_debug_monitor", "WIFI Set PIN: %d") |
 | patch SRAM 0x00910000–0x00911fff | sparse runtime data (ptr 25/11) |
-| patch sec-1 0xe0020000–0xe0037fff | **224 KiB, wm0-readable (fw68)** — probe words = compressed-instruction pairs (code-like), boot-stable; constant scan (fw69): 27 self-referential lui 0xe0020/0xe0021 (dense 12-byte cluster 0xe00209d4+) + **the only ULM2-base lui in either section, 0xe0030b3c** |
+| patch sec-1 0xe0020000–0xe0037fff | **224 KiB, wm0-readable (fw68); = the SCIF UART feature module (fw70)** — `sys_patch_common_scif_uart.c`; head page = string table (`Feature_Patch_init`, packet format `cmd/seq/crc/src/dst/msg`, TX/RX queues, `slp`/`cmd_wake`, RX callback); dense e00209d4 cluster = gp-relative handler registration; e0030800 page = 256-iteration ROM-API memory-op engine (the only ULM2-base lui, 0xe0030b3c, is one of its calls) |
 
 The three live IRQ handlers RMW-clear 0x89050100/0x89050200 bit0,
 call ROM APIs, and read 0x830c1000–0x830c1014 / 0x7c048200/280/284 /
@@ -287,6 +287,34 @@ passes of runtime 0x00900000-0x00905ffc (host alias 0x0008a000,
 runtime = exp28 + 0x876000); 0x00901e00-0x00902000 is
 pass-dependent (still-encrypted; one pass shows a register-block
 table 0x89018000/0x89050000-300).
+
+**fw70 addendum (2026-12-30) — the SCIF UART link (WM↔patch command
+transport).** sec-1's head page identifies the module
+(`patch/common/cacheable/sys_patch_common_scif_uart.c`) and its
+register map, decoded from the code + strings:
+
+| Register | Role |
+|:--|:--|
+| 0x7c08f02c | SCIF irqmsk (logged by the lisr path) |
+| 0x7c08f054 | **TX FIFO portal** — a 256-iteration loop pushes an array word-by-word to this fixed offset |
+| 0x7c08f05c | SCIF status (companion of 0x2c in the same log) |
+| 0x7c08e010 | **MCR** (modem control — the tx workaround log names it) |
+| 0x7c05b150 | ctl_state (read by scif reset(); same block as the IRQ handlers' 0x7c05ba88) |
+| 0x70013014 bit9 | **"otherOn" — the link peer's power state** (scif reset() logs it) |
+| 0xe00264fc | local SCIF state word (sec-1 data; reset() logs it) |
+
+Packet protocol (from the format strings): `cmd / seq / crc / src /
+dst / msg` fields, TX/RX queues with `queue_full` / `Tx pending`
+backpressure, **power coordination (`slp` / `cmd_wake` commands,
+`dropping slp cmd`)**, retry/timeout states (`tx/ack timeout`,
+`idle timeout`, `rx retry limit exceed`, seq `exp/rel` checks), an RX
+callback (`rxcb`), and an `anti-poking timer`. The e0030800 page's
+256-loop engine calls ROM API slots through gp-table thunks (ROM
+0x843634-0x84363e) with op selectors 0/2/0x10/0x11/0x115/0x116 over
+0x80000000 / 0x82000000 / 0x02200000 (ULM2) / 0xC4BEF41C. This
+serial register-space link is why the fw62-65 memory monitors saw no
+command transport — and FW-1's responder must speak SCIF packets
+(fw23's boot MSIP = the signal half of the same mechanism).
 
 ## Negative results (do not retry)
 

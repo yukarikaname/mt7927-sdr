@@ -413,6 +413,12 @@
 //! (0xe0020000-0xe0037fff) for lui transport constants (CCIF/SW_DEF/
 //! MCU-view/mailboxes/CIRQ/DMA/ULM2) + system-CSR words; hits log at
 //! 0x00414000 (cap 1500).
+//! v67 (fw70): fw69's scanner verdict — sec-0 = IRQ/reset machinery
+//! (no transport); sec-1 code-like with the ONLY ULM2-base lui in
+//! either section (0xe0030b3c). v67 dumps the three sec-1 hit windows
+//! (0xe0030800 / 0xe0020800 / 0xe0020000) readback-verified to
+//! 0x00414000 (magic 0xDE792F00) — the FW-1 SERVICE command-location
+//! RE step.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -625,10 +631,10 @@ const MB: u32 = 0x0040_83c0;
 ///   st[222..477] ULM2 page metrics: 0x02200000 + n*0x1000, same
 ///          encoding (st[222+0x6c] = the 0x0226c000 ring cluster —
 ///          the calibration page)
-/// v66 (fw69) reuses: st[108] = scan hit count, st[109] = words
-///          scanned (progress; a hang freezes it mid-range), st[121]
-///          = scan magic 0xDE792E00; the hit log lands at 0x00414000
-///          (host 0x094000): header + up to 1500 {addr, word} pairs.
+/// v67 (fw70) reuses: st[107] = dump mismatch count, st[121] = dump
+///          magic 0xDE792F00; the dump lands at 0x00414000 (host
+///          0x094000, 3080 words: 8-word header + 3 x 1024 = pages
+///          0xe0030800 / 0xe0020800 / 0xe0020000).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1127,7 +1133,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0040); // generation v43 (fw69)
+    stw(6, 0x2000_0041); // generation v44 (fw70)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1451,74 +1457,48 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw69 (v66): the patch-code constant scanner. fw68's verdict:
-    // the ULM2 3-page footprint is byte-identical across vendor boots
-    // (0/3072 changed) — no handshake words there; the vendor's live
-    // per-boot state is the SW_DEF block (242/256 words change, fw33/34's
-    // bit-flip family); the sec-1 probe words are stable. Which code
-    // reads what = the patch RE. sec-0 (0x00900000, decrypted at
-    // runtime — fw57/58) + sec-1 (0xe0020000, readable — fw68) get an
-    // in-register constant scan (~80K words): lui immediates for the
-    // transport candidates (CCIF peers 0x7c019/0x820a1, SW_DEF 0x00401,
-    // the host-WFDMA MCU view 0x7c024, SYSRAM mailboxes 0x00408, CIRQ/
-    // assert 0x89010/0x89018/0x89098, sec-1/PDA 0xe0020, MCU_DMA0/
-    // MEM_DMA 0x54000/0x58000, ULM2 regions 0x02200/0x02208/0x02210/
-    // 0x02260) + system-CSR words (mie/mip/mtvec/mepc/mcause/mtval).
-    // Hits log as {addr, word} pairs at 0x00414000 (cap 1500); the
-    // addresses themselves separate sec-0 from sec-1. Progress stamps
-    // per 4K page in st[109] localize a hang. st[108] = hit count,
-    // st[121] = magic 0xDE792E00.
+    // --- fw70 (v67): the sec-1 hit-window dump. fw69's scanner found
+    // the ONLY ULM2-base lui in either patch section at 0xe0030b3c
+    // (sec-1 code touching ULM2 0x02200xxx = the prime FW-1
+    // command-path candidate) + 27 self-referential lui 0xe0020/
+    // 0xe0021 (dense 12-byte cluster 0xe00209d4+). v67 dumps the
+    // three hit windows — 0xe0030800 (the ULM2 ref, FIRST: the
+    // valuable page; a bus hang there leaves st[96]=70 = itself a
+    // finding), 0xe0020800 (the dense cluster + 13 hits), 0xe0020000
+    // (the section head, 9 hits) — readback-verified into 0x00414000
+    // (host 0x094000, 3080 words, magic 0xDE792F00). Progress: 70
+    // delay, 71/72/73 pages, 74 done; st[107] = mismatch count;
+    // dst[7] = done magic.
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
     stw(96, 70);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_2E00); // scan magic
-    wr(dst.add(1), 0x0040_0066); // gen marker (v66/fw69)
-    let ranges: [(u32, u32); 2] = [(0x0090_0000, 0x0091_6000), (0xe002_0000, 0xe003_8000)];
-    const LUIS: [u32; 18] = [
-        0x7c019, 0x7c01a, 0x820a1, 0x820a0, 0x00401, 0x7c024, 0x00408, 0x89010, 0x89018, 0x89098,
-        0xe0020, 0xe0021, 0x54000, 0x58000, 0x02200, 0x02208, 0x02210, 0x02260,
-    ];
-    let mut hits = 0u32;
-    let mut scanned = 0u32;
-    'outer: for (ri, &(lo, hi)) in ranges.iter().enumerate() {
-        let mut a = lo;
-        while a < hi {
-            let v = (a as *const u32).read_volatile();
-            let opcode = v & 0x7f;
-            let imm20 = (v >> 12) & 0xfffff;
-            let hit = (opcode == 0x37 && LUIS.contains(&imm20))
-                || (opcode == 0x73
-                    && matches!(
-                        (v >> 20) & 0xfff,
-                        0x304 | 0x344 | 0x305 | 0x341 | 0x342 | 0x343
-                    ));
-            if hit && hits < 1500 {
-                let e = dst.add(8 + hits as usize * 2);
-                wr(e, a);
-                wr(e.add(1), v);
-                hits += 1;
-            }
-            scanned += 1;
-            a += 4;
-            if a % 0x1000 == 0 {
-                stw(109, scanned);
-                stw(108, hits);
-            }
-            if hits >= 1500 {
-                break 'outer;
+    wr(dst, 0xDE79_2F00); // dump magic
+    wr(dst.add(1), 0x0041_0067); // gen marker (v67/fw70)
+    wr(dst.add(2), 0xe003_0800);
+    wr(dst.add(3), 0xe002_0800);
+    wr(dst.add(4), 0xe002_0000);
+    wr(dst.add(5), 0);
+    wr(dst.add(6), 0);
+    wr(dst.add(7), 0);
+    const PAGES: [u32; 3] = [0xe003_0800, 0xe002_0800, 0xe002_0000];
+    let mut mism = 0u32;
+    for (pi, src) in PAGES.iter().enumerate() {
+        let base = dst.add(8 + pi * 1024);
+        for j2 in 0..1024u32 {
+            let v = ((*src as usize + j2 as usize * 4) as *const u32).read_volatile();
+            wr(base.add(j2 as usize), v);
+            if base.add(j2 as usize).read_volatile() != v {
+                mism += 1;
             }
         }
-        let _ = ri;
+        stw(96, 71 + pi as u32);
     }
-    stw(108, hits);
-    stw(109, scanned);
-    wr(dst.add(2), hits);
-    wr(dst.add(3), scanned);
-    wr(dst.add(7), 0xDE79_2E00); // done magic
-    stw(121, 0xDE79_2E00);
-    stw(96, 75);
+    stw(107, mism);
+    wr(dst.add(7), 0xDE79_2F00); // done magic
+    stw(121, 0xDE79_2F00);
+    stw(96, 74);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1536,7 +1516,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0040);
+        stw(6, 0x2000_0041);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

@@ -274,7 +274,22 @@ transport constant. **Exactly one ULM2-base lui exists in either
 section — 0xe0030b3c in sec-1** — the FW-1 SERVICE "command location"
 RE now targets the three sec-1 hit windows (0xe0020000 / 0xe0020800 /
 0xe0030800; fw70), with the dense 12-byte-spaced self-reference
-cluster (0xe00209d4+) as the structure clue.
+cluster (0xe00209d4+) as the structure clue.**
+**fw70 UPDATE (2026-12-30) — TRANSPORT FOUND: sec-1 = the SCIF UART
+feature (`sys_patch_common_scif_uart.c`).** The three hit windows
+dump clean (mism=0); the head page = a string table naming the module
+(`Feature_Patch_init` / `Feature_Function_Pointer_Update`) and its
+packet protocol (`cmd/seq/crc/src/dst/msg`, TX/RX queues, `slp` /
+`cmd_wake` power commands, retry/timeout states, RX callback); the
+register map decodes as 0x7c08f02c irqmsk / 0x7c08f054 TX FIFO
+portal / 0x7c08f05c status / 0x7c08e010 MCR / 0x7c05b150 ctl_state /
+0x70013014 bit9 "otherOn" (peer power). **The fw62-65 memory
+monitors were blind by construction — the transport is a serial
+FIFO link in register space, not memory.** FW-1 = wm0 speaking SCIF
+packets (fw23's boot MSIP = the signal half). Next (fw71): wm0 SCIF
+register snapshots ×3 bracketing the driver storm — prove WM-core
+readability of 0x7c08e/f000 + capture the patch's SCIF state when
+the WM side stays silent.
 Deeper RFINTF exploration w1700k-guided, and the WFDMA export path),
 **gain** (fw13–fw20: +0xc4 force in
 mid-stream EVEN-region position = **real attenuation** (noise std

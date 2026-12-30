@@ -810,6 +810,18 @@
   section, 0xe0030b3c (`lui 0x02200`)** — sec-1 code touching
   ULM2 0x02200xxx is the prime FW-1 command-path candidate.
 
+- **The WM↔patch command transport is a SCIF UART in register space
+  (fw70, 2026-12-30) — which is why fw62-65 saw nothing.** sec-1 =
+  `sys_patch_common_scif_uart.c`, the SCIF UART feature module
+  (strings: `Feature_Patch_init`, packet format
+  `cmd/seq/crc/src/dst/msg`, TX/RX queues, `slp`/`cmd_wake` power
+  commands, retry/timeout logic, an RX callback). Hardware:
+  0x7c08f02c irqmsk / 0x7c08f054 TX FIFO portal / 0x7c08f05c status /
+  0x7c08e010 MCR / 0x7c05b150 ctl_state / 0x70013014 bit9 "otherOn"
+  (peer power). Memory monitors cannot see a serial FIFO link —
+  fw62-65's negative verdicts stand, now explained. FW-1 = wm0
+  speaking SCIF packets; fw23's boot-time MSIP = the signal half.
+
 ## Limitations (as shipped)
 
 - Demo grade **mechanics**: the capture→rawbar→UDP→SoapySDR→spectrum
