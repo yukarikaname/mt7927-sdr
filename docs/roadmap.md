@@ -417,8 +417,11 @@ pointers + status pointer}; `0xe0055000` = cal status (sync-like
 0x00115577, 12-record 0x08xx22xx table, flag 0xe0054b6e=1). fw91's
 st clobber = a block-replacement leftover tail (removed in v87;
 fw92 refire fully clean, §8.23). The RF control plane for IQ SDR is
-now located: next = map the 4 ULM2 pointers + cal record semantics,
-then the responder RX/response leg.
+now located. **fw93 FIRED (2026-12-30): the ULM2 CAL context mapped**
+— the four status bytes read {0,1,0,1}; a callback-registry pointer
+table (ROM + sec-0 + **wm0's own entry 0x0091c000**) sits at
+0x02210240/0x02210500-0x02210550 (§8.24). Next: CAL writer-side RE
+for the byte semantics, then the responder RX/response leg (fw94).
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

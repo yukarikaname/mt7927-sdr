@@ -1354,6 +1354,14 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw93 (2026-12-30, FIRED): ULM2 CAL context mapped (wm0
+  v88).** The four CAL status bytes (0x02210271-74) read {0,1,0,1} —
+  what the ULM2-registered reader returns to the WM side; a
+  callback-registry pointer table (ROM + sec-0 + wm0's own entry
+  0x0091c000!) sits at 0x02210240/0x02210500-0x02210550; ULM2
+  0x02210000-0x022105ff is dense active memory (§8.24). 1544 words,
+  0 mismatches, zero traps.
+
 - **fw91/fw92 (2026-12-30, FIRED): the patch area = the MT6639 PHY
   CALIBRATION subsystem (wm0 v86/v87).** All three pages dumped
   readback-verified (0xe004xxxx/0xe005xxxx WM-readable):

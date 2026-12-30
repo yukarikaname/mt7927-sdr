@@ -1333,3 +1333,37 @@ through the calibration flow (hal_cal_*), whose state lives in the
 read via the registered `0xe002904c`. Next: map the 4 ULM2 pointers
 (`0x02210271-74`) and the calibration record table semantics, then
 the responder RX/response leg can command calibration states.
+
+
+### 8.24 fw93 RESULT: the ULM2 CAL context = a ROM/sec-0/wm0 callback registry + the four status bytes
+
+Fired 2026-12-30 (wm0 v88, `st[96]=200`, 1544 words, 0 mismatches,
+double magic intact, zero traps, double-read SAME). ULM2
+`0x02210000-0x022105ff` is dense active memory (170-198/256 nonzero
+per page). Findings:
+
+- **The four CAL status bytes read {0x00, 0x01, 0x00, 0x01}**
+  (`0x02210271-74`; word `0x02210270` = `0x00010001`, word
+  `0x02210274` = `0x00000001`). These are what the ULM2-registered
+  reader `0xe002904c` returns to the WM side. Candidate semantics
+  from the CAL string set (`g_fgCalPause`, `g_fgPhyCalUseBackupData`,
+  `SkipCal`, `bCalComplete`) — mapping needs the writer-side code
+  (disassemble the 0xe0043000-page CAL code for stores to
+  0x02210271-74).
+- **A callback-registry pointer table sits at `0x02210240-0x02210250`
+  and repeats at `0x02210540-0x02210550`** (same five ROM pointers
+  `0x00845ebc/fb8/f24/f48/eea` + `0xffffffff` in both copies).
+- **The `0x02210500-0x0221053c` block is a mixed pointer table**:
+  sec-0 code pointers (`0x009041d0`, `0x0090423c`, `0x00904cc2`,
+  `0x00904464`, `0x0090494e`), ROM pointers (`0x0084471c`,
+  `0x00844a62`, `0x008453a6`, `0x008456da`, `0x00845406`,
+  `0x00845398`, `0x0084026c`, `0x00845cee`) — **and `0x0091c000`,
+  wm0's own entry address**, at `0x02210524`. The platform's handler
+  registry already knows about the FW_START override slot.
+- Flag-byte runs (`0x00000101`, `0x01010000`, `0x01010101`) precede
+  the CAL bytes; `0x02210290` holds a ULM2 pointer (`0x02211130`)
+  with `0x14` at `+4`; `0x022102ac` = `0x00036c40` (a size? 224320).
+
+**Next**: disassemble the CAL module code on the fw92 pages
+(0xe0043000) for writes to 0x02210271-74 to pin the four bytes'
+semantics; then the responder RX/response leg experiment (fw94).
