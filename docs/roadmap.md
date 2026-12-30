@@ -420,8 +420,15 @@ fw92 refire fully clean, §8.23). The RF control plane for IQ SDR is
 now located. **fw93 FIRED (2026-12-30): the ULM2 CAL context mapped**
 — the four status bytes read {0,1,0,1}; a callback-registry pointer
 table (ROM + sec-0 + **wm0's own entry 0x0091c000**) sits at
-0x02210240/0x02210500-0x02210550 (§8.24). Next: CAL writer-side RE
-for the byte semantics, then the responder RX/response leg (fw94).
+0x02210240/0x02210500-0x02210550 (§8.24). CAL writer-side RE:
+**fw94 FIRED (2026-12-31): the PhyAction control loop is mapped** —
+`0xe0044000` = TxFlatness/PhyAction CAL module (ANT/TSSI, LNA/PA/FEM
+gain, link budget DPC/RFGC, eFuse, BK/RS), `0xe004b000` = 10-handler
+PhyAction dispatch table (handlers increment the 0xe0054f9c command
+counter and branch on `prPhyCalCmd->ucCmd`) + u16 cal-record streams
+(§8.25). Next: the responder RX/response leg (fw95) carrying
+PhyAction commands, and the wider NVRAM/cal-result area the record
+offsets index.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

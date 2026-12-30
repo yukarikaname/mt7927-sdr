@@ -1354,6 +1354,13 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw94 (2026-12-31, FIRED): PhyAction control loop mapped (wm0
+  v89).** `0xe0044000` = TxFlatness/PhyAction CAL strings (ANT/TSSI/
+  D0-D3, LNA/PA/FEM, eFuse gain, LinkBudget DPC/RFGC, BK/RS);
+  `0xe0045000` = zero at rest; `0xe004b000` = 10-handler dispatch
+  table (command counter 0xe0054f9c, `ucCmd` branch) + u16 cal-record
+  streams (§8.25). 3080 words, 0 mismatches, zero traps.
+
 - **fw93 (2026-12-30, FIRED): ULM2 CAL context mapped (wm0
   v88).** The four CAL status bytes (0x02210271-74) read {0,1,0,1} —
   what the ULM2-registered reader returns to the WM side; a
