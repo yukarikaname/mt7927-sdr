@@ -1354,6 +1354,16 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw86 (2026-12-30, FIRED): stability probe — CLEAN (wm0
+  v81).** The fw84/85 garbage was a transient capture-DMA
+  disturbance: gentle delayed probing at four checkpoints is perfectly
+  clean (queue=1 stable, slot store landed mism=0, living-block/.bss
+  self-tests correct, done magic intact, zero traps, wm0 alive).
+  New finding: **the TX engine early-returned — f058=0 at every
+  checkpoint (no FIFO push)**; fw87 targets the engine's
+  early-return preconditions (ctl_state / TX idx / free space / lock)
+  after an offline RE of `0xe0020f04` (§8.20).
+
 - **fw84/fw85 (2026-12-30, FIRED): first responder transaction —
   the engine call completes, readback corrupted (wm0 v79/v80).** The
   TX-engine call `0xe0020f04` ran to completion (st[96]=144/147, zero

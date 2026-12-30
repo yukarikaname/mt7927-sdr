@@ -33,6 +33,14 @@
 
 ## Firmware image hazards
 
+- **Tight immediate read bursts land in the capture-DMA disturbance
+  window; gentle delayed probing is clean (fw86, 2026-12-30).** The
+  fw84/85 post-init garbage (identical f32-range 0x3fcx3fxx across
+  passes) did NOT reproduce under 3x-delayed reads at four
+  checkpoints — every value stable and correct, done magic intact.
+  Dump protocol rule: delayed repeated reads + in-register verdicts +
+  done-magic integrity check; never trust a single tight-burst read
+  after an init/engine call.
 - **The window "garbage" is the ICAP capture engine's DMA, not an MCU
   spray (fw82 corrected the fw80 reading).** The patch-init chain
   re-triggers the capture engine; its IQ-sample DMA (I/Q u16 pairs near

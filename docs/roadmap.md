@@ -393,8 +393,14 @@ traps, wm0 alive, silent init re-verified 4/4 slots + queue 1, slot
 write logged) — but every post-init register readback and all
 post-engine words come back as the f32-range [1.4,1.9] 0x3fcx3fxx
 pattern, identical across two passes. Three candidates (broken read
-path / active writer / window DMA sweep) — fw86's interleaved
-stability-read probe at four checkpoints separates them (§8.19).
+path / active writer / window DMA sweep) — **fw86 FIRED (2026-12-30): resolved — the garbage was a TRANSIENT
+capture-DMA disturbance.** Gentle delayed probing (3x reads per
+address, four checkpoints) is completely clean: queue=1 stable, slot
+store landed (mism=0), self-tests correct, done magic intact, zero
+traps. New finding: **the TX engine early-returned (f058=0 — no FIFO
+push)**; fw87 = offline RE of the engine's early-return checks +
+targeted precondition reads (ctl_state, TX idx, free space, lock)
+(§8.20).
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

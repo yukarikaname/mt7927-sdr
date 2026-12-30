@@ -1119,3 +1119,53 @@ broken read path; if only the WINDOW words are garbage while the same
 reads into a second offset region stay clean → DMA sweep. Also read
 back the slot words immediately after writing (store verification) and
 log CR9/CR0 write-only states around each checkpoint.
+
+
+### 8.20 fw86 RESULT: gentle probing is CLEAN — the garbage was transient; the engine early-returned
+
+Fired 2026-12-30 (wm0 v81, `st[96]=158`, zero traps, wm0 alive). The
+four-checkpoint stability probe came back **completely clean**:
+
+- Queue state = 1, 3x stable at ALL four checkpoints (A post-init,
+  B post-slot-write, C post-engine, D post-re-disarm); irqmsk = 0 3x;
+  ring idx = 0x23 stable; verdict (queue==1) = 1 everywhere.
+- Living-block self-test (st[91] = 0xA5A5A5A5) and .bss self-test
+  (0x5A5AA5A5) read back correct at every checkpoint — wm0's own
+  read/write paths are intact.
+- CP-B slot readback = the written words verbatim, mismatch count 0
+  (mirrored to st[107] = 0) — **the manual queue slot store landed and
+  reads back clean**.
+- The done magic (window [120]) is INTACT — **no DMA sweep this fire**.
+- st[95] (sentinel) was clobbered to 0xFFFFFAFE by the known
+  deterministic patch-code garbage-pointer writes (fw82-85's
+  st[93]/st[121] pattern); st[121]/st[107]/window all intact.
+
+**Resolutions:**
+
+1. **The fw84/85 garbage was a TRANSIENT disturbance** (the capture
+   engine's DMA sweep — timing-dependent per fire), not a broken read
+   path or a persistent active writer: identical operations under
+   gentle delayed probing (3x reads, ~8 ms delays) produce clean,
+   stable values everywhere. The fw85 "identical first/second passes"
+   is explained by the sweep writing the same sample data over both
+   regions (ring re-write of a static DC buffer) or by both passes
+   landing inside the disturbance window.
+2. **The dump protocol must use gentle probing**: delayed repeated
+   reads + in-register verdicts + a done-magic integrity check.
+   Immediate tight read bursts (fw84/85 style) land inside the
+   disturbance window.
+3. **The TX engine EARLY-RETURNED in fw86**: f058 = 0 at every
+   checkpoint — the engine call completed (no trap) but pushed nothing
+   to the FIFO. Preconditions to verify (fw87): ctl_state (fw83 saw 2
+   post-init; fw86 did not read it), TX idx (queue+0x21), slot pending
+   semantics (w0 = 1 confirmed landed), free space (f048 = 0x10001000,
+   [23:16] = 0 — the engine's "FIFO empty" workaround condition), and
+   the engine's lock. Next step: offline RE of the engine's exact
+   early-return checks at `0xe0020f04` (disassembly on hand), then a
+   targeted fw87 with the preconditions read gently before/after the
+   call.
+
+Note: fw86's ring idx read 0x23 (unchanged) where fw83's post-init
+read saw 0x0/0x0 — the hw-init hook chain's ring reset is
+non-deterministic or fw83's read landed in the disturbance window;
+re-verify in fw87.
