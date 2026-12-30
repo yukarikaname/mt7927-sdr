@@ -364,10 +364,19 @@ stock FIFO-writer hook (`0x00813c6a` @ window `0x096524` = ULM2
 CORE.** gp = `0x02212800` confirmed live (before-values matched the fw57
 stock predictions at the derived absolute addresses); the dispatcher
 call overwrote FIFO-writer/LISR/API3 slots with the predicted sec-1
-addresses and API2 with the RX intake `0xe0022718`. Side effects (queue/
-logger/living-block corruption, wm0 trapped after) → fw80 hardens the
-call context: dedicated far stack, IRQs masked, gp timer slots
-pre-zeroed (protocol.md §8.15).
+addresses and API2 with the RX intake `0xe0022718`. Side effects → fw80
+hardened the context (CR9 heartbeat trap removed, gp timer slots
+pre-zeroed, IRQs masked, extended stack): **wm0 survived (HB ticking),
+but the call NOTIFIED the MCU** — `_scif_init_internal` enqueues a
+record via the gp-0x12190 ROM ring doorbell (0x81d412, ring base
+0x0220baf4); the woken MCU runs without vendor context and sprays
+evolving 0x3fcx3fxx garbage over the shared structures, and wm0's
+post-call flow derails (st[96] stuck, no trap). Init also writes 2
+bytes through the uninitialized pointer at `0xe0024038`. **fw81 plan:
+silent init** — gp-0x12190 → ROM no-op `0x80eb6e`, `0xe0024038` →
+scratch, then api 0; expected clean state=1 + slots + wm0 alive
+(protocol.md §8.16). FW-1 strategy: drive the SCIF by calling patch
+functions as a library, MCU dormant.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

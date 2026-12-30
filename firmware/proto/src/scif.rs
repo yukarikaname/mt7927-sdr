@@ -460,6 +460,22 @@ pub const SCIF_SLOT_API3: u32 = SCIF_GP_BASE - 0x12460;
 pub const SCIF_SLOT_API2: u32 = SCIF_GP_BASE - 0x12464;
 /// Stock ROM FIFO-writer default under wm0 (patch dormant).
 pub const SCIF_STOCK_FIFO_WRITER: u32 = 0x0081_3c6a;
+/// The notify hook slot gp-0x12190 (absolute) — `_scif_init_internal`
+/// calls it with (0x5014, 0x11111111); stock = ROM `0x81d412`, the
+/// 12-byte-record ring enqueuer that wakes the MCU (§8.16).
+pub const SCIF_SLOT_NOTIFY: u32 = SCIF_GP_BASE - 0x12190;
+/// ROM no-op stub (the standard "disarm a hook" value).
+pub const SCIF_ROM_NOOP: u32 = 0x0080_eb6e;
+/// The notify ring base-pointer slot (gp-0xa2b8; ROM-initialized to
+/// 0x0220baf4 under fw57).
+pub const SCIF_SLOT_NOTIFY_RING_BASE: u32 = SCIF_GP_BASE - 0xa2b8;
+/// The notify ring index slot (gp-0xa2a4; 0x23 under fw57).
+pub const SCIF_SLOT_NOTIFY_RING_IDX: u32 = SCIF_GP_BASE - 0xa2a4;
+/// The notify ring flag slot (gp-0xa2bc; 0 under fw57).
+pub const SCIF_SLOT_NOTIFY_RING_FLAG: u32 = SCIF_GP_BASE - 0xa2bc;
+/// `_scif_init_internal`'s indirect-write pointer slot (sec-1 data,
+/// uninitialized under wm0 — init does `sh zero, 0(ptr)` through it).
+pub const SCIF_INIT_POINTER_SLOT: u32 = 0xe002_4038;
 
 /// The four gp hooks installed by `_scif_init_internal`:
 /// `(gp-relative offset, patched target address)`.

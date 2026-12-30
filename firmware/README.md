@@ -1354,6 +1354,17 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw80 (2026-12-30, FIRED): hardened patch call (wm0 v75) — the
+  init NOTIFIES the MCU.** wm0 survived (CR9 heartbeat trap removed,
+  HB ~235/s), before-state pristine, but the call enqueued the wake
+  doorbell record (gp-0x12190 → ROM `0x81d412` ring enqueuer,
+  (0x5014, 0x11111111), ring base `0x0220baf4`): the woken MCU sprays
+  evolving 0x3fcx3fxx garbage over queue/timers/slots/logger/window and
+  wm0's post-call flow derails (st[96] stuck at 112, no trap). Init
+  also writes through the uninitialized pointer at `0xe0024038`. fw81
+  will run a SILENT init (notify → ROM no-op, pointer → scratch)
+  (protocol.md §8.16).
+
 - **fw79 (2026-12-30, FIRED): THE FIRST DIRECT PATCH CALL (wm0
   v74).** gp = `0x02212800` (solved offline from the fw57 ULM2 anchor,
   §8.14) confirmed live: before-values matched the stock ROM

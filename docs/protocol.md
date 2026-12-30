@@ -921,3 +921,62 @@ wrote garbage onward. fw80 should: run the call on a **dedicated large
 stack** (far from 0x0041xxxx), **mask/disable IRQs around the call**,
 pre-zero the gp slots the installer reads, and re-check whether queue
 state 1 then sticks and wm0 survives (HB increments).
+
+
+### 8.16 fw80 RESULT: the init call NOTIFIES (wakes) the MCU — and the notify mechanism is found
+
+Fired 2026-12-30 (wm0 v75, hardened: CR9 heartbeat reads removed, gp
+timer slots pre-zeroed, IRQs masked, extended stack `0x0091fd08`).
+Results:
+
+1. **wm0 SURVIVED** — HB incremented 0xe14 → 0x10d1 across 3 s
+   (~235 passes/s, the heartbeat's designed rate). The fw79 killer
+   (CR9 re-read trapping forever after the patch init gated the 0x8002
+   ICAP space) is fixed by removing those reads.
+2. **The before-state was pristine** (slots = fw57 stock values, queue/
+   timers/logger all zero/clean) — gp = 0x02212800 and the slot map
+   re-confirmed.
+3. **After the call, everything is 0x3fcx3fxx-pattern garbage — and it
+   EVOLVES** (queue after `0x3fcf3fd3` vs delayed re-read `0x3fd83fc6`):
+   an ACTIVE WRITER is running. With WM-core IRQs masked and wm0's own
+   heartbeat verifiably ticking, the writer is the **MCU core — woken
+   by the init call**.
+4. **wm0's post-call flow derailed**: st[96] stuck at 112 (calling),
+   no trap recorded (st[8]/st[9] = 0), the after-reads/delayed writes
+   never landed as wm0 wrote them. The patch code's return path jumped
+   elsewhere (heartbeat loop still runs — consistent with a handoff, or
+   a corrupted indirect jump; the same uninitialized-pointer theme
+   below).
+
+**The notify (wake doorbell) mechanism, decoded:**
+
+- `_scif_init_internal` (`0xe002099c`) FIRST logs, then calls the
+  **gp-0x12190 hook with (a0=0x5014, a1=0x11111111)** at `0xe00209c6`.
+  Under wm0 that hook = ROM `0x81d412` — a **12-byte-record ring
+  enqueuer** using gp slots: ring base `gp-0xa2b8` = `0x02208548`
+  (value `0x0220baf4`, valid ULM2, ROM-initialized), ring index
+  `gp-0xa2a4` = `0x0220855c` (value 0x23), flag `gp-0xa2bc` = 0. The
+  notify record landed at `0x0220baf4 + 35*12` = `0x0220bc80` — this is
+  the MCU wake/notify doorbell.
+- init then checks queue state (skip if != 0), calls a ROM function
+  near the `0x813dxx` thunks, installs the four hook slots, **calls
+  `0xe0022838` (the RX-page hook installer — why API2 ends up at the RX
+  intake `0xe0022718`)**, zeroes the queue fields, sets **state = 1**,
+  clears `0xe00264c4/c8+0..0xc`.
+- **Hazard found**: at `0xe0020a58` init loads a pointer from
+  **`0xe0024038`** (sec-1 data, never dumped, uninitialized under wm0 =
+  power-on random) and does `sh zero, 0(a5)` — a **2-byte zero write to
+  a random address**. More uninitialized-pointer writes of the same
+  family explain the corruption spray.
+
+**Strategic consequence for FW-1**: the patch code is callable as a
+LIBRARY from wm0 (fw79 proved execution; the hook slots install
+correctly). The MCU core does NOT need to be woken for wm0 to drive the
+SCIF hardware — waking it (via the notify doorbell) only unleashes
+patch code running without vendor-WM context. The controlled next
+experiment (fw81): **pre-set gp-0x12190 to the ROM no-op `0x80eb6e`
+(silent init) and pre-set `0xe0024038` to a safe scratch pointer**, then
+call api 0 — expected: clean queue state 1, slots installed, no spray,
+wm0 fully alive through st[96]=115. With that baseline, the responder
+transactions (enqueue → TX engine → RX registers) can be driven by
+calling the patch functions directly, MCU dormant.

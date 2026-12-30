@@ -33,6 +33,25 @@
 
 ## Firmware image hazards
 
+- **The patch init NOTIFIES the MCU — the wake doorbell is the
+  gp-0x12190 ROM ring enqueuer (fw80, 2026-12-30).**
+  `_scif_init_internal` calls gp-0x12190 (stock = ROM `0x81d412`, a
+  12-byte-record ring writer using gp-0xa2b8 base `0x02208548` /
+  gp-0xa2a4 idx / gp-0xa2bc flag) with (0x5014, 0x11111111) — the
+  record lands in the ROM ring and the MCU core wakes, then runs
+  WITHOUT vendor-WM context: an actively evolving 0x3fcx3fxx-pattern
+  spray corrupts the queue, timers, hook slots, logger, the window
+  dump and living-block words (values change between reads seconds
+  apart). wm0's own post-call flow derails (st[96] stuck pre-call, no
+  trap recorded, heartbeat still ticking). To init SILENTLY: pre-set
+  gp-0x12190 = `0x80eb6e` (ROM no-op) and pre-set the init's indirect
+  pointer slot `0xe0024038` to a scratch word (init does `sh zero,
+  0(ptr)` through it — random address under wm0).
+- **The fw80 heartbeat fix works**: the CR9/CR0 re-reads were the fw79
+  killer (the patch init gates the 0x8002 ICAP space → every heartbeat
+  pass load-faulted at `0x800230b4`, mcause 5, mepc inside `_start`,
+  HB frozen at 1 in an infinite fault-retry loop). v75+ heartbeats
+  skip CR9/CR0; wm0 survives (HB ~235 passes/s).
 - **Calling patch code from wm0 WORKS — and has side effects (fw79,
   2026-12-30).** Setting gp = 0x02212800 and calling the dispatcher
   `0xe0020a9e` (api 0) overwrote three hook slots with the predicted
