@@ -573,17 +573,19 @@
 //! control loop mapped (§8.25) — 0xe0044000 TxFlatness/PhyAction CAL,
 //! 0xe004b000 10-handler dispatch table (counter 0xe0054f9c, ucCmd
 //! branch) + u16 cal-record streams, 0xe0045000 zero at rest.
-//! v90 (fw95): the LIVE RX-infrastructure baseline. After the
-//! verified silent init: deep-read the queue (0xe00264fc, 64 words),
-//! the 6 gp hook slots, the RX staging (0xe0026774, 68 words) and
-//! pool entries 0-4; plant a test message (in_use=1, size=0x20,
-//! type=2, w12=0xCA51) into pool entry 0; settle and re-read (does
-//! anything consume it while idle?); then the gentle portal write +
-//! RX register re-reads (own-TX loopback check in the initialized
-//! state). NO unverified calls beyond the proven init. Magic
-//! 0xDE794600, gen marker 0x005b0090, ~480 words.
-//!
-//! FW_START jumps here (override address 0x0091c000, decoded from the
+//! v90 (fw95): the LIVE RX-infrastructure baseline. Fired
+//! 2026-12-31: the init chain RE-TRIGGERED the ICAP capture engine —
+//! its sample DMA (IQ pairs ~0x3fcx3fxx) swept the 0x00414000 window
+//! AND clobbered the living block (st[3..5]/st[100]/st[107]/HB);
+//! st[96] froze at 211 (init HAD returned — sentinel 0xCAFE was
+//! written). One post-init CR0=IDLE write lost the race; fw89/90's
+//! identical sequence won it. v91 (fw96) hardens: CR0=IDLE re-written
+//! at EVERY phase boundary (pre-init, post-sentinel, post-settle,
+//! between dump sections, around plant/portal/done) + a post-settle
+//! header self-heal (rewrite dst[0..8) if the magic was swept). Same
+//! experiment otherwise. Magic 0xDE794700, gen marker 0x005c0091,
+//! 480 words.
+//!//! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
 //!
 //! fw0t/fw0u findings (v8/v9): wm0-native priming CAPTURES — the window
@@ -904,9 +906,9 @@ const MB: u32 = 0x0040_83c0;
 ///          regs / 219 plant / 220 post-plant / 222 settle re-read /
 ///          223 portal write / 224 post-read / 226 post-read2 / 227
 ///          done; st[101] = section (1..9), st[100] = word index,
-///          st[107] = mismatch count; done magic 0xDE794600 in
-///          st[121] AND window word [5]; log at 0x00414000, 480
-///          words.
+///          st[107] = mismatch count; done magic in st[121] AND
+///          window word [5]; log at 0x00414000, 480 words. v91
+///          (fw96) reuses the same phases; done magic 0xDE794700.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1511,7 +1513,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0058); // generation v67 (fw95)
+    stw(6, 0x2000_0059); // generation v68 (fw96)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1867,8 +1869,8 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     stw(96, 210);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4600); // experiment magic
-    wr(dst.add(1), 0x005b_0090); // gen marker (v90/fw95)
+    wr(dst, 0xDE79_4700); // experiment magic
+    wr(dst.add(1), 0x005c_0091); // gen marker (v91/fw96)
     wr(dst.add(2), 0xe002_64fc); // queue base
     wr(dst.add(3), 0xe002_6774); // staging base
     wr(dst.add(4), 0xe002_7368); // pool base
@@ -1882,6 +1884,9 @@ pub unsafe extern "C" fn _start() -> ! {
     // silent-init pre-sets (fw83 recipe)
     wr(0x0220_0670 as *mut u32, 0x0080_eb6e);
     wr(0xe002_4038 as *mut u32, 0xe002_7368);
+    // fw96 hardening: CR0=IDLE BEFORE init too (ICAP state can persist
+    // across fires; fw95's window was swept by an init-triggered DMA)
+    wr(0x8002_3090 as *mut u32, 0x400);
 
     // init call (fw79's returning context)
     stw(96, 211);
@@ -1931,7 +1936,8 @@ pub unsafe extern "C" fn _start() -> ! {
         );
     }
     stw(95, 0xCAFE);
-    // disarm the capture engine
+    // fw96 hardening #1: immediate post-init disarm (the init chain
+    // re-triggers the ICAP capture engine — fw95's race)
     wr(0x8002_3090 as *mut u32, 0x400); // ICAP_CR0 = IDLE
                                         // wake RMW (fw75 recipe — keeps the block enabled)
     let wa = (0x7c08_f014 as *const u32).read_volatile() | 0xff00;
@@ -1942,6 +1948,19 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(0x7c08_f05c as *mut u32, stt);
     for _ in 0..(1 << 18) {
         core::hint::spin_loop();
+    }
+    // fw96 hardening #2: re-disarm after the settle + header
+    // self-heal (if the engine's DMA swept the window pre-disarm,
+    // rewrite the 8 header words so the log stays identifiable)
+    wr(0x8002_3090 as *mut u32, 0x400);
+    if dst.read_volatile() != 0xDE79_4700 {
+        wr(dst, 0xDE79_4700);
+        wr(dst.add(1), 0x005c_0091);
+        wr(dst.add(2), 0xe002_64fc);
+        wr(dst.add(3), 0xe002_6774);
+        wr(dst.add(4), 0xe002_7368);
+        wr(dst.add(6), 480);
+        wr(dst.add(7), 0);
     }
 
     stw(107, 0);
@@ -1982,6 +2001,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     // queue deep read (section 2)
     stw(96, 214);
+    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
     dump!(16, 0xe002_64fc, 64, 2);
     // gp hook slots (section 3)
     stw(96, 215);
@@ -2002,9 +2022,11 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     // RX staging (section 4)
     stw(96, 216);
+    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
     dump!(88, 0xe002_6774, 68, 4);
     // pool entries 0-4 (section 5)
     stw(96, 217);
+    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
     dump!(156, 0xe002_7368, 100, 5);
     // SCIF/misc registers (section 6)
     stw(96, 218);
@@ -2034,6 +2056,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     // plant the test message into pool entry 0 (section 7)
     stw(96, 219);
+    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
     let e0 = 0xe002_7368 as *mut u32;
     wr(e0, 0x0020_0001); // in_use=1, size=0x20
     wr(e0.add(1), 0); // w4=0
@@ -2070,6 +2093,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     // gentle portal write (fw89's 3-word frame) + post-reads (9)
     stw(96, 223);
+    wr(0x8002_3090 as *mut u32, 0x400); // fw96: phase-boundary disarm
     let frame = [0x0712_3444u32, 0, 0x28ea_0000];
     for &w in &frame {
         wr(0x7c08_f054 as *mut u32, w);
@@ -2115,8 +2139,8 @@ pub unsafe extern "C" fn _start() -> ! {
 
     stw(107, mism);
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4600);
-    stw(121, 0xDE79_4600);
+    wr(dst.add(5), 0xDE79_4700);
+    stw(121, 0xDE79_4700);
     stw(100, 480);
     stw(96, 227);
 
@@ -2136,7 +2160,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0058);
+        stw(6, 0x2000_0059);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
