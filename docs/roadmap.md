@@ -336,8 +336,13 @@ legs produce ZERO diffs; the TX leg alone moves `0x7c08f058/d8→0x0c`
 (= 12-byte header length) and `0x7c08f078/f8→0x44000014` (magic-byte
 RX latch; one-shot). SCIF registers **persist across fires** (fw75's
 writes were fw76's baseline), unsubstantiating the fw75 wake-coupling
-claim (protocol.md §8.11). Next: single-channel coupling test,
-frame-variation TX probe, wake-register clear.
+claim (protocol.md §8.11). **fw77 FIRED (2026-12-30):** coupling resolved as type-internal
+(A↔A `0x14/0x94`, B↔B `0x44/0xc4` — mirrored views of two physical
+SCIF ports); wake regs RW; `0x7c08f078` = magic latch + cumulative TX
+byte counter (+16/frame); patch SRAM fresh per boot while registers
+persist (protocol.md §8.11). Next: deep-decode the RX parser functions
+(`parse_next_packet`/dispatcher/`ccif_callback`) from the fw74 dump for
+the FW-1 responder contract.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

@@ -685,3 +685,36 @@ write to test coupling direction; (b) vary the TX frame (12 bytes
 instead of 16; different magic) and watch `0x7c08f058/078` to confirm
 the parser/loopback hypotheses; (c) try clearing the wake registers to
 restore a pristine baseline.
+
+**fw77 RESULT (fired 2026-12-30, wm0 v72, 0 mismatches, `st[96]=96`).**
+All three candidates answered in one fire:
+
+1. **Wake registers are plain RW** — writing `0x3f` to ch2 (`0x7c08f094`)
+   stuck (readback `0x3f`), and the restore write (`0xff3f`) stuck.
+2. **Coupling is type-internal (fw75 corrected & substantiated).** The
+   ch2-only strip moved exactly TWO words: `0x7c08f014` and
+   `0x7c08f094` (the type-A group {`0x14`,`0x94`}); the type-B pair
+   (`0x44/0xc4`) did not budge. Combined with fw75 (writing `0x14`+`0x44`
+   flipped all four), the wake state is shared **within type**: A↔A,
+   B↔B. Most likely the four sub-blocks are mirrored views of TWO
+   physical SCIF ports (type A = `0xf000/0xf080`, type B =
+   `0xf040/0xf0c0`); the patch register table uses the type-B port
+   (`0x44` wake, `0x54` portal, `0x70/74/78` RX status) and type A
+   contributes `0x14` (fw73's "wake A").
+3. **`0x7c08f078` decoded**: low byte = **cumulative TX byte counter**
+   (fw76: 4→20, fw77: 20→36, exactly +16 per 4-word frame, persists
+   across fires); high byte `0x44` = **magic latch set by the first
+   0x44 frame — the 0x45-magic frame did NOT update it** (either
+   first-value-latch or 0x45 fails a magic check while the byte counter
+   still counts raw portal bytes).
+4. `0x7c08f058/0xd8` = TX counter that **resets per boot** (fw76 left
+   `0x0c`, fw77's S0 saw 0, post-TX = 4 = the 4 portal words). fw76's
+   `0x0c` after an identical 4-word write remains unexplained (possibly
+   snapshot-read side effects); treat as "words-ish, per-boot".
+5. **Patch SRAM is fresh every boot, the register domain persists**:
+   fw76's queue-state write (`0xe00264fc` = 1) did not survive into
+   fw77 (final read 0), while `0x7c08f070/078` and the wake registers
+   did. Experiments must re-init the queue every fire.
+6. `0x7c08f074 = 0x00ff0000` steady (two reads, two fires) — a static
+   config/status word, not activity-driven. Probes stable across
+   rounds; no RX echo without a live peer, as expected.

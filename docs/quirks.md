@@ -40,11 +40,23 @@
   baseline. Any SCIF experiment must snapshot first and account for
   residual state; a "no diff" result on already-set values proves
   nothing (fw76's wake leg looked inert for exactly this reason).
-- **The fw75 "wake coupling ch0→ch3" claim is UNSUBSTANTIATED (fw76
-  correction).** fw76's wake RMW changed nothing, but ch2/ch3 were
-  already `0xff3f` from fw75 — confounded. fw75's flip was either real
-  coupling or boot-time init. Clean test pending: write a single channel
-  with a different value.
+- **fw75's wake coupling is REAL but type-internal (fw77 resolved).**
+  A ch2-only strip (`0x7c08f094` → `0x3f`) moved exactly `0x14` +
+  `0x94` (type-A group); the type-B pair (`0x44/0xc4`) stayed. With
+  fw75 (writing `0x14`+`0x44` flipped all four), wake state is shared
+  A↔A / B↔B — the four sub-blocks are most likely mirrored views of two
+  physical SCIF ports. Wake registers are plain RW (strip + restore both
+  stuck). fw76's "no diffs on wake" was the persistence confound, not
+  absence of coupling.
+- **Patch SRAM is fresh every boot; SCIF registers persist (fw77).**
+  The queue state written in fw76 did not survive fw77 (read 0), while
+  `0x7c08f070/078`/wake values did. Re-init the queue in every fire;
+  account for residual register state in baselines.
+- **`0x7c08f078` = [magic latch | cumulative TX bytes] (fw76/fw77).**
+  Low byte counted +16 per 4-word frame across fires (4→20→36); the
+  high-byte `0x44` magic latch was NOT updated by a `0x45`-magic frame.
+  `0x7c08f058/d8` is a per-boot TX counter (4 words → 4; fw76's 12
+  unexplained).
 - **TX bytes reach RX-side status latches (fw76).** After the 4-word
   portal write, `0x7c08f058/d8` latched `0x0c` (= the 12-byte SCIF
   header length) and `0x7c08f078/f8` became `0x44000014` (`0x44` = the

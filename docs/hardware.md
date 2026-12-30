@@ -464,6 +464,11 @@ reacts to TX bytes; one-shot, constant across 64 polls). SCIF register
 state **persists across fires** (fw75's wake writes were fw76's
 baseline), which also unsubstantiates fw75's "wake coupling ch0→ch3"
 claim (confounded — already-set values can't show diffs). `0x7c08f074`
-read for the first time: steady `0x00ff0000`. Next: single-channel wake
-write (coupling test), frame-variation TX (parser/loopback
-confirmation), wake-register clear (pristine baseline).
+read for the first time: steady `0x00ff0000`. **fw77 RESULT (fired 2026-12-30):** coupling resolved — wake state is
+shared **type-internally** (A↔A: `0x14/0x94`, B↔B: `0x44/0xc4`; a
+ch2-only strip moved exactly the A pair) → the four sub-blocks are most
+likely mirrored views of two physical SCIF ports; wake regs are plain
+RW. `0x7c08f078` = [magic latch `0x44` | cumulative TX byte counter]
+(+16 per frame across fires; a `0x45`-magic frame did not update the
+latch). `0x58/d8` = per-boot TX counter. **Patch SRAM is fresh every
+boot while SCIF registers persist** — re-init the queue each fire.

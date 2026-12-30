@@ -1354,6 +1354,16 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw77 (2026-12-30, FIRED): coupling test + magic-variation TX
+  (wm0 v72).** Wake coupling resolved as **type-internal** (ch2-only
+  strip moved exactly `0x14/0x94`; A↔A, B↔B — the four sub-blocks are
+  mirrored views of two physical SCIF ports); wake registers plain RW;
+  `0x7c08f078` decoded as [magic latch `0x44` | cumulative TX byte
+  counter] (+16 per frame across fires; `0x45`-magic frame did not
+  update the latch); `0x58/d8` per-boot TX counter; **patch SRAM fresh
+  per boot, SCIF registers persist** (protocol.md §8.11). 0 mismatches,
+  `st[96]=96`.
+
 - **fw76 (2026-12-30, FIRED): SCIF per-leg isolation + RX probing
   (wm0 v71).** Answers fw75's open unknowns one variable per
   leg: full `0x7c08f000` block snapshotted after init-replication /
