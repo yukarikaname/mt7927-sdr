@@ -1489,3 +1489,82 @@ SAME — no sweep. Findings:
    and the fw7x-era dump's first word at that address (0x69379240)
    suggests re-dumping 0xe0022700-0xe0022740 live first, since the
    region may differ post-init).
+
+
+### 8.27 fw97-fw100 RESULT: the intake call chain and the M-mode service boundary
+
+Four fires (2026-12-31) mapped the patch-side RX consumption path up
+to a hard architectural boundary.
+
+**fw97 (wm0 v92) — the race diagnosis.** The init call's async tail
+(pool memset → counters → api2 slot write → hook installer) races the
+experiment sections: fw97 read the hook slot = 0, its planted message
+was WIPED by the tail's pool memset before the post-plant readback,
+and the call went to address 0 (hang; the re-armed capture engine
+then swept the window — post-call sections 90%+ IQ-score). The live
+region 0xe0022700 = the `" due to cache full:%d\n"` string tail
+(ending 0xe0022717) + fw7x-identical bytes: the invalid halfword
+0x9240 at the hook value 0xe0022718 and the real intake prologue
+`lui s2, 0xe0026` (0xe0026937) at 0xe002271a — the region is stable
+code+string data, not re-patched.
+
+**fw98 (wm0 v93) — the tail poll works, the call traps.** Polling the
+api2 hook slot until in-range confirmed the tail (hook0 = 0xe0022718
+at poll 0; runtime target choice picked 0xe002271a correctly). The
+call TRAPPED: st[8]=0x2000000b (cause 0xb = ECALL-FROM-M),
+st[9]=0x30807092 (mepc = ROM 0x00807092) — the handler PARKED
+(exception policy). The plant was wiped AGAIN despite polls=0 (a
+second wipe source beyond the tail's memset).
+
+**fw99 (wm0 v94) — ecall skip-resume.** The trap_handler gained an
+ecall path (cause 0xb: record context, mepc+4, resume instead of
+park). Result: **5 ecall skips counted (st[66]=5)** — the intake call
+chain executes and reaches ROM service trampolines. But it still
+froze at the call: the skips ran with mie=0 (the handler masks all
+interrupts before the cause check) and the chain hung after the
+skips.
+
+**fw100 (wm0 v95) — the full autopsy.** mie banked at trap entry +
+restored on the skip path; an 8-deep trap ring (st[40..47]=epc,
+st[48..55]=a0) + three ROM window dumps (0x807000/0x809400/
+0x813D00). The ring:
+
+| # | epc | a0 | meaning |
+|---|----------|------------|---------|
+| 1 | 0x807092 | 0x00000001 | first service (pre-loop) |
+| 2 | 0x8094a6 | 0x0080a0d8 | dispatcher service (ROM ptr arg) |
+| 3-5 | 0x8094a6 | 0x0220039c ×3 | **retry loop**: a0 = the api2 hook slot |
+
+Last context: a1=0, a2=0x114 (276), a3=0x02201ef0 (ULM2 pointer).
+
+**ROM disassembly (from the fw100 dumps).** 0x807092 and 0x8094a6
+are both true 32-bit `ecall` (0x00000073) preceded by `c.li a7, 0` —
+**a7 = service number, a0-a3 = arguments: an M-mode monitor service
+convention**. The 0x809400-region function is a message-dispatch
+loop: it walks a struct chain (`c.lw a5,0xc(s1)` / `jalr` per-node
+callbacks), calls the delivery service per pending item, with a
+retry counter loop (`c.addi s1,-1` / `c.bnez`) around the ecall at
+0x8094a6; the post-ecall `c.li a0,1` is the FAILURE return (the
+retry loop confirms: non-delivery → retry ×3 → exhaustion). At
+0x8094a2 a `c.beqz a5` branch skips the service entirely when a5==0
+(a no-delivery path exists inside the dispatcher). After 0x8094b0 a
+result==0 path dispatches command codes 0x4e7/0x4e8/0x4e9 via a ROM
+helper at 0x81FDC-ish.
+
+**The boundary (strategic).** In the vendor system the WM firmware's
+own M-mode ecall handler IMPLEMENTED service a7=0 (the MCU
+doorbell/notify delivery — the ring/ULM2-IPC mechanism). wm0 does not
+implement it, so every delivery-requiring path blocks after retry
+exhaustion. **The responder's RX consumption leg sits behind that
+service boundary** — the intake call chain is proven to execute patch
+code correctly (5 services attempted, args recorded) but cannot
+complete without either (a) wm0 emulating service a7=0 (needs the
+vendor handler's semantics — RE the sec-0 MCU dump / vendor RAM
+code), or (b) finding a delivery-free path (the a5==0 branch).
+
+Also pinned: the plant-wipe has TWO sources (the tail's memset AND a
+second writer hitting pool entry 0 between plant and readback in
+fw97-99 — value signature: full-entry zeroing); the f078 byte counter
+persisted at 0x44000070 across fw99/fw100 (no portal writes in
+either — the +0x0C vs fw96's 0x64 remains unexplained; counter
+persists across fires per the known SCIF-register persistence).

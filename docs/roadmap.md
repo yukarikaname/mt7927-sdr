@@ -434,8 +434,16 @@ clobbered); fw96's 8x CR0=IDLE hardening + header self-heal won:
 queue = {state 1, +0x20=2}, api2 hook = 0xe0022718 (RX-side init
 RAN), staging/pool zeroed, planted message survives idle (engine
 gated), loopback verdict FINAL (peer 0x300 never drains/answers,
-own TX never loops back) (§8.26). Next: fw97 = direct intake call
-(a0 = &entry0) after a live re-dump of 0xe0022700-0xe0022740.
+own TX never loops back) (§8.26). **fw97-fw100 FIRED (2026-12-31): the intake call chain autopsied**
+— the call executes patch code correctly (5 M-mode ecall services
+attempted, args recorded via the new trap ring), but the responder's
+delivery leg sits BEHIND the monitor service boundary: vendor WM
+firmware implemented service a7=0 (MCU doorbell) in its own ecall
+handler; wm0 doesn't, so delivery-requiring paths block after 3
+failed retries (§8.27). Next: RE the vendor ecall-service semantics
+(sec-0 MCU dump + vendor RAM code) to emulate service a7=0 in wm0's
+handler, or find the delivery-free dispatcher branch (a5==0);
+alternatively pivot the IQ-capture effort to the host-side HIF path.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

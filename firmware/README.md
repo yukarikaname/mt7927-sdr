@@ -1354,6 +1354,16 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw97-fw100 (2026-12-31, FIRED): intake call chain autopsy (wm0
+  v92-v95).** The call executes: 5 M-mode ecall services attempted
+  (trap ring: epc 0x807092/0x8094a6, a0 = 1/0x80a0d8/hook-slot ×3 =
+  retry loop), but delivery blocks after retry exhaustion — the
+  responder RX leg sits behind the monitor service boundary that
+  vendor WM firmware implemented in its own ecall handler (§8.27).
+  Also: the init async tail races the sections (tail poll added),
+  the plant has two wipe sources, and the ecall skip-resume + mie
+  banking + trap ring are now permanent handler features.
+
 - **fw95/fw96 (2026-12-31, FIRED): live RX baseline + loopback
   verdict final (wm0 v90/v91).** fw95: the init chain re-triggers the
   ICAP capture engine — its IQ-sample DMA swept the window and

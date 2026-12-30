@@ -33,6 +33,18 @@
 
 ## Firmware image hazards
 
+- **The init call's async tail races experiment sections (fw97).**
+  The tail (pool memset → counters → api2 slot write → hook
+  installer) can land AFTER early sections: fw97 read the hook slot
+  = 0 and its plant was wiped mid-section. Fix (fw98+): poll the
+  api2 hook slot until in-range before touching the pool. A SECOND
+  wipe source also hits pool entry 0 between plant and readback
+  (fw97-99; full-entry zeroing) — re-plant immediately before any
+  call.
+- **The trap handler's `csrw mie, zero` applies to skip-resume paths
+  too (fw99).** Restored code that waits on an interrupt never wakes.
+  Bank mie at trap entry, restore on resume paths that re-enter
+  patch/ROM code.
 - **The silent-init call re-triggers the ICAP capture engine — its
   DMA can sweep the log window AND the living block (fw95).** The
   race is not deterministic (fw89/90 won it with one post-init
