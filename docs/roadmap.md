@@ -321,8 +321,13 @@ raw-ELF fire (quirks: pack with `tools/build_fw_image.py`). Decoded
 intake `0xe0022718`, new queue state 5 = "resetting" (drop-all),
 `wf_dispatch_scif_msg` `0xe00225de`, and the RX FIFO register family
 `0x7c08f070/074/078` + `0x7c08f018` + `0x7c08e068/06c` from the table at
-`0xe002256c`. Next: wire the intake/parser paths into the host model and
-stage the first SCIF TX experiment (§8.8 two-leg plan).
+`0xe002256c`. Done: the intake/pool/staging/register-mirror paths are wired into the
+host `ScifResponder` (4 new tests, 31 proto total) and the first SCIF TX
+experiment is staged as wm0 v70/fw75 (`build/fire/fw75.sh`: baseline →
+init-replication → wake → one API-0 frame via `0x7c08f054` → post,
+624-word log, magic `0xDE793200`; protocol.md §8.10) — awaiting a fire
+window. The host HIF L2 dance is dead on MT6639, so wm0 is the only
+proven path to the SCIF registers.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

@@ -1354,6 +1354,20 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw75 (2026-12-30, staged, not fired): SCIF transport experiment
+  (wm0 v70).** First live attempt at the SCIF UART from open firmware:
+  baseline snapshot → `_scif_init_internal` replicated with pure SRAM
+  writes → wake setup (`0x7c08f014/044 |= 0xff00`, `0x7c08f05c &=
+  ~0x20`) → one 16-byte API-0 frame (in-firmware CRC16, expected words
+  `07123444 00000000 28ea0000 00000000`) through the `0x7c08f054`
+  portal → post snapshot; 624 words readback-verified to `0x00414000`
+  (magic `0xDE793200`, gen `0x00470070`), `build/fire/fw75.sh` passes
+  `sh -n`. Rationale: the host HIF L2 dance is dead on MT6639, wm0 is
+  the only proven path to the SCIF registers. proto gained
+  `scif_build_tx_frame()` + the RX-side responder model (pool/intake/
+  wf_dispatch/staging/register mirror; 31 tests). Awaiting a fire
+  window.
+
 - **fw74 (2026-12-30, FIRED + decoded): SCIF RX parser dump (wm0 v69)
   and the RX-side decode.** Fired after fixing the image pipeline (raw
   ELF must be packed via `tools/build_fw_image.py` — first attempt made

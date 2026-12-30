@@ -537,3 +537,44 @@ split and 21-slot queue-full path, wake/TX/sleep flow, sleep busy/ctl
 gating, workaround and API 5 chunking, and RX error/wake dispositions.
 The model is not yet wired into wm0; the first live use is the staged
 fw74 RX dump followed by the two-leg TX experiment in §8.8.
+
+
+### 8.10 fw75 SCIF transport experiment (wm0 v70, staged)
+
+The host HIF L2 dance is dead on MT6639 (docs/quirks.md), and the only
+proven path to the SCIF registers/queue is wm0 itself — so the first TX
+experiment is a wm0 v70 firmware run (`build/fire/fw75.sh`, image packed
+with `tools/build_fw_image.py`; **never fire a raw ELF**). Five legs in
+one fire, everything logged readback-verified to `0x00414000`
+(magic `0xDE793200`, gen `0x00470070`, 624 words):
+
+1. **Baseline** — snapshot `0x7c08f000+0..63` (0x50-0x57 skipped:
+   RX-pop/TX-portal read hazard), 8 misc registers (ctl_state, peer
+   power, `0x7c08f040`, MCR, irqmsk, free space, status, **RX-A
+   `0x7c08f070`** — first-ever read of the new RX-family register),
+   the 160-word queue block at `0xe00264fc`, and the 68-word RX staging
+   buffer at `0xe0026774`.
+2. **Init replication** — `_scif_init_internal` reproduced with pure
+   SRAM writes (no patch code runs under wm0): queue state 0→1, seed/
+   indices/counters zeroed, 21 slots cleared; state readback logged.
+3. **Wake setup** — `0x7c08f014 |= 0xff00`, `0x7c08f044 |= 0xff00`,
+   `0x7c08f05c &= ~0x20`; readbacks logged.
+4. **TX probe** — one 16-byte API-0 frame (time `0x1234`, seq 0, CRC16
+   computed in firmware with the `0xe0021318` algorithm — expected words
+   `07123444 00000000 28ea0000 00000000`) pushed through the TX FIFO
+   portal `0x7c08f054`, with the free-space field `0x7c08f048[23:16]`
+   logged before/after.
+5. **Post** — the same snapshot again; the host diffs baseline vs post
+   to see what the dormant-MCU hardware did with the frame.
+
+Success criteria: `st[96]=80`, `st[107]=0` mismatches, state readback
+= 1, and a interpretable free-space/status delta. No patch code executes
+in this fire (the MCU is dormant under wm0), so no protocol reply is
+expected — this proves the WM-side hardware path only. The protocol-
+level leg (patch alive, RX parser responding) needs the vendor-WM path
+and is a separate future experiment.
+
+The host model side is ready: `firmware/proto/src/scif.rs` has
+`scif_build_tx_frame()` (same CRC/field construction, 31 tests) and the
+RX-side `ScifResponder` extensions (pool/intake/wf_dispatch/staging/
+register mirror, §8.6 constants).

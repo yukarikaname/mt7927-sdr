@@ -258,6 +258,35 @@ pub fn scif_crc_valid(buf: &[u8]) -> bool {
     scif_crc16(&tmp) == stored
 }
 
+/// Build a 16-byte TX frame the way the enqueue/TX path does: magic
+/// `0x44`, `time` LE, len field [`SCIF_HDR_LEN_FIELD`], reserved 0, `cmd`
+/// LE, `seq` LE, CRC16 over bytes 0..12 (crc field zeroed during the
+/// computation), then src/dst/msg (zero). The TX engine only pushes the
+/// first 12 bytes for APIs other than 5.
+pub fn scif_build_tx_frame(
+    time: u16,
+    cmd: u16,
+    seq: u16,
+    src: u8,
+    dst: u8,
+    msg: u16,
+) -> [u8; SCIF_HDR_LEN] {
+    let mut b = [0u8; SCIF_HDR_LEN];
+    b[0] = SCIF_MAGIC;
+    b[1..3].copy_from_slice(&time.to_le_bytes());
+    b[3..5].copy_from_slice(&SCIF_HDR_LEN_FIELD.to_le_bytes());
+    b[5] = 0;
+    b[6..8].copy_from_slice(&cmd.to_le_bytes());
+    b[8..10].copy_from_slice(&seq.to_le_bytes());
+    // bytes 10..12 (crc) stay zero during the computation
+    b[12] = src;
+    b[13] = dst;
+    b[14..16].copy_from_slice(&msg.to_le_bytes());
+    let crc = scif_crc16(&b[..SCIF_CRC_LEN]);
+    b[10..12].copy_from_slice(&crc.to_le_bytes());
+    b
+}
+
 /// Advance a SCIF ring index modulo [`SCIF_QUEUE_DEPTH`].
 pub fn next_slot_index(idx: u8) -> u8 {
     (idx + 1) % SCIF_QUEUE_DEPTH
@@ -520,13 +549,53 @@ pub struct ScifTimers {
     pub idle_ms: u16,
 }
 
+/// One WF message-pool entry (fw74 decode §8.6): 0x50 B in firmware, the
+/// decoded fields modelled here. Pool base `SCIF_MSG_POOL`, 20 entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScifMsgEntry {
+    /// u16 in-use flag at entry `+0` (0 = free).
+    pub in_use: u16,
+    /// u16 at `+2` — packet size for intake (max [`SCIF_RX_MAX_SIZE`]).
+    pub w2: u16,
+    /// u16 at `+4` — intake requires `< 2` (else "cache full").
+    pub w4: u16,
+    /// u32 at `+8` — message type; `2` triggers the wf_dispatch special
+    /// path (free + RX-buffer clear).
+    pub w8: u32,
+    /// u16 at `+12` — read on the type-2 dispatch path.
+    pub w12: u16,
+}
+
+/// Outcome of the message-intake handler `0xe0022718` (feature API-2 under
+/// the RX-side init).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScifIntakeOutcome {
+    /// Queue state was 5 ("resetting") — entry flag cleared, dropped.
+    DroppedResetting,
+    /// `w2` above [`SCIF_RX_MAX_SIZE`] (`[W] pkt size %d, > %d`).
+    RejectedSize,
+    /// `w4 >= 2` (`[W] drop due to cache full:%d`).
+    RejectedCache,
+    /// Accepted; the `0xe00264f4+4` "current" counter was bumped.
+    Accepted,
+}
+
+/// Result of [`ScifResponder::wf_dispatch`] on a type-2 message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScifDispatchResult {
+    /// u16 read from entry `+4`.
+    pub w4: u16,
+    /// u16 read from entry `+12`.
+    pub w12: u16,
+}
+
 /// Host-side model of the patch SCIF responder (TX queue, wake/sleep state
 /// machine, TX engine/callback, RX validation/seq accounting).
 ///
-/// This mirrors the decoded behavior in `docs/protocol.md` §8 and is meant
-/// to drive offline tests and the future wm0 bring-up. It does not touch
-/// hardware; the RX slot layout at `0xe0021800+` is still to be confirmed by
-/// the fw74 dump.
+/// This mirrors the decoded behavior in `docs/protocol.md` §8 (TX half from
+/// fw71/fw73, RX half from the fw74 dump) and is meant to drive offline
+/// tests and the future wm0 bring-up. It does not touch hardware; the RX
+/// FIFO register roles (`0x7c08f070/074/078`) are inferred, not proven.
 #[derive(Debug, Clone)]
 pub struct ScifResponder {
     state: u32,
@@ -547,6 +616,13 @@ pub struct ScifResponder {
     aux: [u8; 10],
     tx_fifo: Vec<u8>,
     timers: ScifTimers,
+    // --- RX side (fw74 decode) ---
+    rx_buf: [u8; SCIF_RX_BUF_LEN],
+    msg_pool: [ScifMsgEntry; SCIF_MSG_POOL_ENTRIES as usize],
+    alloc_count: u16,
+    current_count: u16,
+    api2_intake: Option<u32>,
+    rx_regs: [u32; 6],
 }
 
 impl Default for ScifResponder {
@@ -577,6 +653,12 @@ impl ScifResponder {
             aux: [0; 10],
             tx_fifo: Vec::new(),
             timers: ScifTimers::default(),
+            rx_buf: [0; SCIF_RX_BUF_LEN],
+            msg_pool: core::array::from_fn(|_| ScifMsgEntry::default()),
+            alloc_count: 0,
+            current_count: 0,
+            api2_intake: None,
+            rx_regs: [0; 6],
         }
     }
 
@@ -869,6 +951,177 @@ impl ScifResponder {
             return Ok(ScifRxDisposition::IgnoredWake { state: self.state });
         }
         Ok(ScifRxDisposition::Accepted(hdr))
+    }
+
+    // -------------------------------------------------------------------------
+    // RX side (fw74 decode, docs/protocol.md §8.6)
+    // -------------------------------------------------------------------------
+
+    /// Replicate the RX-side init `0xe00227fc`: clear the 20-entry message
+    /// pool, zero the allocation counter (`0xe00264f8+8`), and repoint the
+    /// feature API-2 gp slot to the message-intake handler
+    /// [`SCIF_MSG_INTAKE_ADDR`]. Returns the installed handler address.
+    pub fn rx_init(&mut self) -> u32 {
+        self.msg_pool = core::array::from_fn(|_| ScifMsgEntry::default());
+        self.alloc_count = 0;
+        self.current_count = 0;
+        self.api2_intake = Some(SCIF_MSG_INTAKE_ADDR);
+        SCIF_MSG_INTAKE_ADDR
+    }
+
+    /// Address installed into the feature API-2 slot by [`Self::rx_init`]
+    /// (None before the RX init runs).
+    pub fn api2_handler(&self) -> Option<u32> {
+        self.api2_intake
+    }
+
+    /// Message-pool allocation scan `0xe0022680`: first entry with a zero
+    /// in-use flag, bumping the allocation counter; None when all 20 are
+    /// taken.
+    pub fn msg_alloc(&mut self) -> Option<u32> {
+        for (i, e) in self.msg_pool.iter().enumerate() {
+            if e.in_use == 0 {
+                self.msg_pool[i].in_use = 1;
+                self.alloc_count = self.alloc_count.wrapping_add(1);
+                return Some(i as u32);
+            }
+        }
+        None
+    }
+
+    /// Direct pool access (test/inspection).
+    pub fn msg_entry(&self, idx: u32) -> Option<&ScifMsgEntry> {
+        self.msg_pool.get(idx as usize)
+    }
+
+    /// Overwrite a pool entry (test/inspection).
+    pub fn msg_pool_set(&mut self, idx: u32, e: ScifMsgEntry) -> bool {
+        match self.msg_pool.get_mut(idx as usize) {
+            Some(slot) => {
+                *slot = e;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Allocation counter (`0xe00264f8+8`).
+    pub fn alloc_count(&self) -> u16 {
+        self.alloc_count
+    }
+    /// "current" counter (`0xe00264f4+4`), logged by `current/total[%d/%d]`.
+    pub fn current_count(&self) -> u16 {
+        self.current_count
+    }
+
+    /// Message intake `0xe0022718` on pool entry `idx`: queue state 5
+    /// ("resetting") drops everything; otherwise the size check applies
+    /// (`w2 <= 0x40`, `w4 < 2`).
+    pub fn msg_intake(&mut self, idx: u32) -> Option<ScifIntakeOutcome> {
+        let e = self.msg_pool.get_mut(idx as usize)?;
+        if self.state == SCIF_STATE_RESETTING {
+            e.in_use = 0;
+            return Some(ScifIntakeOutcome::DroppedResetting);
+        }
+        if e.w2 > SCIF_RX_MAX_SIZE {
+            return Some(ScifIntakeOutcome::RejectedSize);
+        }
+        if e.w4 >= 2 {
+            return Some(ScifIntakeOutcome::RejectedCache);
+        }
+        self.current_count = self.current_count.wrapping_add(1);
+        Some(ScifIntakeOutcome::Accepted)
+    }
+
+    /// Force the queue state (test hook for state 5 / "resetting", which
+    /// the firmware sets during reset — the wake/sleep steps never reach
+    /// it).
+    pub fn force_state(&mut self, v: u32) {
+        self.state = v;
+    }
+
+    /// `scif_uart_wf_dispatch_scif_msg` `0xe00225de`: on a type-2 message
+    /// (`w8 == 2`) read `w4`/`w12`, free the entry, and clear the RX
+    /// staging buffer; other types only clear the staging buffer.
+    pub fn wf_dispatch(&mut self, idx: u32) -> Option<ScifDispatchResult> {
+        let e = self.msg_pool.get_mut(idx as usize)?;
+        let out = if e.w8 == 2 {
+            let r = ScifDispatchResult {
+                w4: e.w4,
+                w12: e.w12,
+            };
+            e.in_use = 0;
+            Some(r)
+        } else {
+            None
+        };
+        self.rx_clear_buf();
+        out
+    }
+
+    /// Stage an inbound packet into the RX buffer model (`0xe0026774`):
+    /// u16 size at `+2`, body from `+4`, ready flag (`+0`) set to 1.
+    /// Returns false when the body exceeds [`SCIF_RX_MAX_SIZE`].
+    pub fn rx_push(&mut self, body: &[u8]) -> bool {
+        if body.len() > SCIF_RX_MAX_SIZE as usize {
+            return false;
+        }
+        self.rx_buf = [0; SCIF_RX_BUF_LEN];
+        self.rx_buf[0..2].copy_from_slice(&1u16.to_le_bytes());
+        self.rx_buf[2..4].copy_from_slice(&(body.len() as u16).to_le_bytes());
+        self.rx_buf[4..4 + body.len()].copy_from_slice(body);
+        true
+    }
+
+    /// RX staging-buffer ready flag (u16 at `SCIF_RX_BUF+0`).
+    pub fn rx_flag(&self) -> u16 {
+        u16::from_le_bytes([self.rx_buf[0], self.rx_buf[1]])
+    }
+    /// RX staging-buffer size (u16 at `SCIF_RX_BUF+2`).
+    pub fn rx_size(&self) -> u16 {
+        u16::from_le_bytes([self.rx_buf[2], self.rx_buf[3]])
+    }
+    /// RX staging-buffer body view (from `+4`, `rx_size()` bytes).
+    pub fn rx_body(&self) -> &[u8] {
+        let n = self.rx_size() as usize;
+        &self.rx_buf[4..4 + n.min(SCIF_RX_BUF_LEN - 4)]
+    }
+
+    /// Clear the RX staging buffer (the wf_dispatch tail loop).
+    pub fn rx_clear_buf(&mut self) {
+        self.rx_buf = [0; SCIF_RX_BUF_LEN];
+    }
+
+    /// Mirror of one of the six RX-table registers
+    /// (`0x7c08f070/074/078`, `0x7c08f018`, `0x7c08e068/06c`); roles are
+    /// inferred (RX FIFO portal/status/control family), so this is a
+    /// plain read/write mirror for future live comparison.
+    pub fn rx_reg(&self, addr: u32) -> Option<u32> {
+        let i = rx_reg_index(addr)?;
+        Some(self.rx_regs[i])
+    }
+    /// See [`Self::rx_reg`].
+    pub fn set_rx_reg(&mut self, addr: u32, v: u32) -> bool {
+        match rx_reg_index(addr) {
+            Some(i) => {
+                self.rx_regs[i] = v;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Index of an RX-table register address within the modelled set.
+fn rx_reg_index(addr: u32) -> Option<usize> {
+    match addr {
+        SCIF_REG_RX_A => Some(0),
+        SCIF_REG_RX_B => Some(1),
+        SCIF_REG_RX_C => Some(2),
+        SCIF_REG_RX_CTL => Some(3),
+        SCIF_REG_MCR_ALT_A => Some(4),
+        SCIF_REG_MCR_ALT_B => Some(5),
+        _ => None,
     }
 }
 
@@ -1262,6 +1515,192 @@ mod tests {
             Ok(ScifRxDisposition::IgnoredWake { state: 6 })
         );
         assert_eq!(r.expected_rx_seq(), 1);
+    }
+
+    #[test]
+    fn responder_rx_init_and_pool() {
+        let mut r = ScifResponder::new();
+        assert_eq!(r.api2_handler(), None);
+        let handler = r.rx_init();
+        assert_eq!(handler, SCIF_MSG_INTAKE_ADDR);
+        assert_eq!(r.api2_handler(), Some(SCIF_MSG_INTAKE_ADDR));
+        assert_eq!(r.alloc_count(), 0);
+        assert_eq!(r.current_count(), 0);
+        // 20 allocations fill the pool; the 21st fails.
+        for i in 0..SCIF_MSG_POOL_ENTRIES {
+            assert_eq!(r.msg_alloc(), Some(i));
+        }
+        assert_eq!(r.alloc_count(), SCIF_MSG_POOL_ENTRIES as u16);
+        assert_eq!(r.msg_alloc(), None);
+        // Freeing one slot (wf_dispatch type != 2 keeps in_use; intake in
+        // state 5 clears it) makes the scan reuse it.
+        r.force_state(SCIF_STATE_RESETTING);
+        let e0 = r.msg_entry(0).unwrap();
+        assert_eq!(e0.in_use, 1);
+        assert_eq!(r.msg_intake(0), Some(ScifIntakeOutcome::DroppedResetting));
+        assert_eq!(r.msg_entry(0).unwrap().in_use, 0);
+        assert_eq!(r.msg_alloc(), Some(0));
+    }
+
+    #[test]
+    fn responder_intake_size_checks() {
+        let mut r = ScifResponder::new();
+        r.init_internal(); // state 1
+        let idx = r.msg_alloc().unwrap();
+        // valid: w2 <= 0x40, w4 < 2
+        {
+            let e = r.msg_entry(idx).unwrap();
+            assert_eq!(e.w2, 0);
+            assert_eq!(e.w4, 0);
+        }
+        assert_eq!(r.msg_intake(idx), Some(ScifIntakeOutcome::Accepted));
+        assert_eq!(r.current_count(), 1);
+        // oversized
+        let idx2 = r.msg_alloc().unwrap();
+        r.msg_pool_set(
+            idx2,
+            ScifMsgEntry {
+                in_use: 1,
+                w2: SCIF_RX_MAX_SIZE + 1,
+                w4: 0,
+                w8: 0,
+                w12: 0,
+            },
+        );
+        assert_eq!(r.msg_intake(idx2), Some(ScifIntakeOutcome::RejectedSize));
+        assert_eq!(r.current_count(), 1);
+        // cache-full branch
+        let idx3 = r.msg_alloc().unwrap();
+        r.msg_pool_set(
+            idx3,
+            ScifMsgEntry {
+                in_use: 1,
+                w2: 0x10,
+                w4: 2,
+                w8: 0,
+                w12: 0,
+            },
+        );
+        assert_eq!(r.msg_intake(idx3), Some(ScifIntakeOutcome::RejectedCache));
+        assert_eq!(r.current_count(), 1);
+        // boundary: w2 == 0x40 exactly is accepted
+        let idx4 = r.msg_alloc().unwrap();
+        r.msg_pool_set(
+            idx4,
+            ScifMsgEntry {
+                in_use: 1,
+                w2: SCIF_RX_MAX_SIZE,
+                w4: 1,
+                w8: 0,
+                w12: 0,
+            },
+        );
+        assert_eq!(r.msg_intake(idx4), Some(ScifIntakeOutcome::Accepted));
+        assert_eq!(r.current_count(), 2);
+        // bad slot index
+        assert_eq!(r.msg_intake(99), None);
+    }
+
+    #[test]
+    fn responder_rx_staging_and_dispatch() {
+        let mut r = ScifResponder::new();
+        r.init_internal();
+        // staging: flag/size/body roundtrip
+        let body = [0x44u8, 1, 2, 3, 0xee];
+        assert!(r.rx_push(&body));
+        assert_eq!(r.rx_flag(), 1);
+        assert_eq!(r.rx_size(), body.len() as u16);
+        assert_eq!(r.rx_body(), &body);
+        assert!(!r.rx_push(&[0u8; SCIF_RX_MAX_SIZE as usize + 1]));
+        r.rx_clear_buf();
+        assert_eq!(r.rx_flag(), 0);
+        assert_eq!(r.rx_size(), 0);
+
+        // pool entry type 2: dispatch frees it and clears staging
+        let idx = r.msg_alloc().unwrap();
+        r.msg_pool_set(
+            idx,
+            ScifMsgEntry {
+                in_use: 1,
+                w2: 0,
+                w4: 0xbeef,
+                w8: 2,
+                w12: 0xcafe,
+            },
+        );
+        r.rx_push(&body);
+        let d = r.wf_dispatch(idx).unwrap();
+        assert_eq!((d.w4, d.w12), (0xbeef, 0xcafe));
+        assert_eq!(r.msg_entry(idx).unwrap().in_use, 0);
+        assert_eq!(r.rx_flag(), 0);
+        // the freed slot is reused by the next allocation
+        let idx2 = r.msg_alloc().unwrap();
+        assert_eq!(idx2, idx);
+        // type != 2: no fields returned, entry stays, staging still cleared
+        r.msg_pool_set(
+            idx2,
+            ScifMsgEntry {
+                in_use: 1,
+                w2: 0,
+                w4: 1,
+                w8: 7,
+                w12: 2,
+            },
+        );
+        r.rx_push(&body);
+        assert_eq!(r.wf_dispatch(idx2), None);
+        assert_eq!(r.msg_entry(idx2).unwrap().in_use, 1);
+        assert_eq!(r.rx_flag(), 0);
+        assert_eq!(r.msg_alloc().unwrap(), idx + 1); // next free slot
+    }
+
+    #[test]
+    fn responder_rx_reg_mirror() {
+        let mut r = ScifResponder::new();
+        let regs = [
+            SCIF_REG_RX_A,
+            SCIF_REG_RX_B,
+            SCIF_REG_RX_C,
+            SCIF_REG_RX_CTL,
+            SCIF_REG_MCR_ALT_A,
+            SCIF_REG_MCR_ALT_B,
+        ];
+        for (i, &a) in regs.iter().enumerate() {
+            assert_eq!(r.rx_reg(a), Some(0));
+            assert!(r.set_rx_reg(a, 0x1111_0000 + i as u32));
+            assert_eq!(r.rx_reg(a), Some(0x1111_0000 + i as u32));
+        }
+        assert_eq!(r.rx_reg(SCIF_REG_TX_FIFO), None);
+        assert!(!r.set_rx_reg(0x1234_5678, 1));
+    }
+
+    #[test]
+    fn tx_frame_builder_matches_header_codec() {
+        let b = scif_build_tx_frame(0x1234, SCIF_APID_0 as u16, 7, 0, 0, 0);
+        let h = ScifHeader::decode(&b).unwrap();
+        assert_eq!(
+            (h.time, h.cmd, h.seq, h.src, h.dst, h.msg),
+            (0x1234, 0, 7, 0, 0, 0)
+        );
+        assert!(scif_crc_valid(&b));
+        // The first 12 bytes are exactly what the TX engine pushes.
+        let expect: [u8; 12] = [
+            0x44, 0x34, 0x12, 0x07, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, b[10], b[11],
+        ];
+        assert_eq!(&b[..12], &expect);
+        assert_eq!(
+            u16::from_le_bytes([b[10], b[11]]),
+            scif_crc16(&{
+                let mut t = [0u8; 12];
+                t.copy_from_slice(&b[..12]);
+                t[10] = 0;
+                t[11] = 0;
+                t
+            })
+        );
+        // Same construction as ScifHeader::encode for identical fields.
+        let h2 = ScifHeader::new(0x1234, SCIF_APID_0 as u16, 7, 0, 0, 0);
+        assert_eq!(b, h2.encode());
     }
 
     #[test]

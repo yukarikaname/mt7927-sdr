@@ -438,8 +438,12 @@ decoded. Fire script template (do NOT run without an explicit window):
 `build/fire/fw74.sh`. Expected header words:
 `DE793100 00430069 E0021800 00000800 0 0 0 DE793100`.
 
-Next: in a permitted fire window run fw74, disassemble the dumped RX
-parser (`tools/rom_disasm.py --gp`), then design the minimal SCIF TX
-experiment (patch init `0xe0020a9e` vs direct `0x7c08f014/044` wake +
-FIFO `0x7c08f054` packet with the `firmware/proto/src/scif.rs`
-header/CRC codec, watching `0xe00264fc` state/timers).
+**fw74 RESULT + fw75 staging (2026-12-30).** fw74 fired successfully
+after the packed-image fix (raw ELF = garbage fire; quirks): 2048 words,
+0 readback mismatches, RX side decoded (protocol.md §8.6). The host HIF
+L2 dance stays dead on MT6639, so the first SCIF TX experiment moves
+into wm0: **v70/fw75** (staged, `build/fire/fw75.sh`) runs baseline →
+init-replication (pure SRAM writes) → wake setup → one API-0 frame
+(`07123444 00000000 28ea0000 00000000`) through the `0x7c08f054` portal
+→ post snapshot, 624 words at `0x00414000` (magic `0xDE793200`).
+Awaiting a fire window.
