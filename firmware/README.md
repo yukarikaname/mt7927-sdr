@@ -1354,7 +1354,18 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
-- **fw75 (2026-12-30, staged, not fired): SCIF transport experiment
+- **fw76 (2026-12-30, staged, not fired): SCIF per-leg isolation + RX
+  probing (wm0 v71).** Answers fw75's open unknowns one variable per
+  leg: full `0x7c08f000` block snapshotted after init-replication /
+  wake RMW / portal TX separately (S0-S3, 64 words each), read-only
+  probes of `0x7c08f070/074/078/058/048` (2 rounds; `0x7c08f074` read
+  for the first time), 32x32 RX echo poll of `0x7c08f078/070`, final
+  state log. 384-word dump, magic `0xDE793300`, gen `0x00480071`;
+  builds clean (code 2908 B), packed 3272 B, `build/fire/fw76.sh`
+  passes `sh -n` and prints per-leg diff counts. Awaiting a fire
+  window.
+
+- **fw75 (2026-12-30, FIRED): SCIF transport experiment
   (wm0 v70).** First live attempt at the SCIF UART from open firmware:
   baseline snapshot → `_scif_init_internal` replicated with pure SRAM
   writes → wake setup (`0x7c08f014/044 |= 0xff00`, `0x7c08f05c &=

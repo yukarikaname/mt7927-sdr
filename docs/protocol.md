@@ -617,3 +617,31 @@ The host model side is ready: `firmware/proto/src/scif.rs` has
 `scif_build_tx_frame()` (same CRC/field construction, 31 tests) and the
 RX-side `ScifResponder` extensions (pool/intake/wf_dispatch/staging/
 register mirror, §8.6 constants).
+
+
+### 8.11 fw76 per-leg isolation + RX probing (wm0 v71, staged)
+
+fw75 left two hardware unknowns: which leg causes the `+0x30/+0x38`
+(`0x7c08f070/f8`) status reactions, and whether the ch2/ch3 wake flip
+comes from the wake RMW or the portal write. **wm0 v71/fw76** answers
+both with one variable per leg: the full `0x7c08f000` block (64 words,
+four channels) is snapshotted after **each** individual action —
+S0 baseline, S1 post init-replication (pure SRAM writes, no SCIF
+register touched), S2 post wake RMW (`0x7c08f014/044 |= 0xff00`,
+`0x7c08f05c &= ~0x20`), S3 post portal TX (the same API-0 frame as
+fw75, expected words `07123444 00000000 28ea0000 00000000`). Then:
+
+- **Read-only probes**: `0x7c08f070/074/078/058/048` read twice with
+  delays (latch vs steady behavior; `0x7c08f074` is read for the first
+  time ever).
+- **RX echo poll**: `0x7c08f078` ×32 then `0x7c08f070` ×32 with spin
+  delays — hunting for any MCU-less hardware echo of the TX frame.
+- **Final state**: queue state, RX-buffer flag|size, TX counter
+  `0x7c08f058`, free space, status, both wake registers.
+
+384 words at `0x00414000` (host `0x094000`, magic `0xDE793300`, gen
+`0x00480071`); `st[96]`: 81 start / 82 S0 / 83 S1 / 84 S2 / 85 S3 /
+86 probe / 87 poll / 88 done; `st[100]` = word index in the current
+phase; `st[107]` = mismatches. `build/fire/fw76.sh` prints per-leg diff
+counts (S0→S1, S1→S2, S2→S3 of 64 words each). Packed image 3272 B
+(code 2908 B < `0x3d10` budget). Awaiting a fire window.

@@ -437,7 +437,16 @@
 //! writes -> wake setup (0x7c08f014/044 |= 0xff00, 0x7c08f05c &= ~0x20)
 //! -> one 16-byte API-0 frame (CRC16 in firmware) through the TX FIFO
 //! portal 0x7c08f054 -> post snapshot. Dump magic 0xDE793200, gen marker
-//! 0x00470070, 624 words at 0x00414000.
+//! 0x00470070, 624 words at 0x00414000. Fired 2026-12-30: TX path
+//! proven (counter 0x7c08f058: 0->4), 0x7c08f000 = four coupled SCIF
+//! channels (stride 0x40, types A/B), 0x7c08f070 = status latch.
+//! v71 (fw76): per-leg isolation + RX probing. Full 0x7c08f000 block
+//! (64 words) snapshotted after EACH leg — S0 baseline, S1 post
+//! init-replication (pure SRAM), S2 post wake RMW, S3 post portal TX —
+//! isolating which action causes the +0x30/+0x38 (0x7c08f070/f8)
+//! status reactions; then read-only probes of 0x7c08f070/074/078/058/
+//! 048 (2 rounds with delays) and a 32x32 poll of 0x7c08f078/070 for
+//! an MCU-less RX echo. Magic 0xDE793300, gen 0x00480071, 384 words.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -664,6 +673,12 @@ const MB: u32 = 0x0040_83c0;
 ///          0x4xx rxbuf, 0x5xx actions), st[107] = mismatch count,
 ///          st[121] = done magic 0xDE793200; the experiment log lands
 ///          at 0x00414000 (host 0x094000, 624 words).
+/// v71 (fw76) reuses: st[96] = 81 start / 82 S0 / 83 S1 / 84 S2 /
+///          85 S3 / 86 probe / 87 poll / 88 done, st[100] = word index
+///          inside the current phase (snapshot word, probe slot, poll
+///          index), st[107] = mismatch count, st[121] = done magic
+///          0xDE793300; the log lands at 0x00414000 (host 0x094000,
+///          384 words).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -831,59 +846,20 @@ fn scif_crc16(data: &[u8]) -> u16 {
     crc
 }
 
-/// One SCIF transport snapshot (fw75): 64 words of 0x7c08f000 (0x50-0x57
-/// skipped — RX-FIFO-pop / TX-portal read hazard, placeholder 0xDE7900xx),
-/// 8 misc registers (ctl_state, peer power, f040, MCR, irqmsk, free
-/// space, status, RX-A 0x7c08f070), the 160-word TX queue block at
-/// 0xe00264fc, and the 68-word RX staging buffer at 0xe0026774. Every
-/// word is written to `out` and read back (mismatch counted); st[100]
-/// carries a tagged step index so a hang localizes to region+word.
-unsafe fn scif_snapshot(out: *mut u32, mism: &mut u32) {
+/// fw76: snapshot the full 0x7c08f000 SCIF block (64 words = four
+/// channel sub-blocks x 0x40). The 0x50-0x57 read-hazard range (RX-FIFO
+/// pop / TX portal) is skipped with 0xDE7900xx placeholders; every word
+/// is written to `out` and read back (mismatch counted); st[100] carries
+/// the word index so a hang localizes.
+unsafe fn scif_f000_snap(out: *mut u32, mism: &mut u32) {
     for j in 0..64u32 {
-        stw(100, 0x100 + j);
+        stw(100, j);
         let v = if (0x50..0x58).contains(&j) {
             0xDE79_0000 | j
         } else {
             ((0x7c08_f000 + j * 4) as *const u32).read_volatile()
         };
         let o = out.add(j as usize);
-        wr(o, v);
-        if o.read_volatile() != v {
-            *mism += 1;
-        }
-    }
-    let misc = [
-        0x7c05_b150u32, // ctl_state (TX callback requires 2)
-        0x7001_3014,    // peer power (bit 9 otherOn)
-        0x7c08_f040,    // ctrl (bit 30 wake handling)
-        0x7c08_e010,    // MCR (cmd 2/6 workaround probe)
-        0x7c08_f02c,    // irqmsk
-        0x7c08_f048,    // free-space field [23:16]
-        0x7c08_f05c,    // status (bit 5)
-        0x7c08_f070,    // RX-A (new from the fw74 register table)
-    ];
-    for (i, &a) in misc.iter().enumerate() {
-        stw(100, 0x200 + i as u32);
-        let v = (a as *const u32).read_volatile();
-        let o = out.add(64 + i);
-        wr(o, v);
-        if o.read_volatile() != v {
-            *mism += 1;
-        }
-    }
-    for j in 0..160u32 {
-        stw(100, 0x300 + j);
-        let v = ((0xe002_64fc + j * 4) as *const u32).read_volatile();
-        let o = out.add(72 + j as usize);
-        wr(o, v);
-        if o.read_volatile() != v {
-            *mism += 1;
-        }
-    }
-    for j in 0..68u32 {
-        stw(100, 0x400 + j);
-        let v = ((0xe002_6774 + j * 4) as *const u32).read_volatile();
-        let o = out.add(232 + j as usize);
         wr(o, v);
         if o.read_volatile() != v {
             *mism += 1;
@@ -1234,7 +1210,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0044); // generation v47 (fw75)
+    stw(6, 0x2000_0045); // generation v48 (fw76)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1558,112 +1534,166 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw75 (v70): the SCIF transport experiment (two legs, one fire).
-    // The host HIF L2 dance is dead on MT6639 (docs/quirks.md), so wm0
-    // drives the SCIF UART itself. Legs: (1) baseline snapshot; (2)
-    // _scif_init_internal replicated with pure SRAM writes (queue state
-    // 0 -> 1, seed/indices/counters zeroed, 21 slots cleared); (3) wake
-    // setup; (4) one 16-byte API-0 frame through the TX FIFO portal;
-    // (5) post snapshot. Layout at 0x00414000 (host 0x094000, magic
-    // 0xDE793200, gen 0x00470070, 624 words): [8..308) baseline,
-    // [308..608) post (same snapshot layout), [608..624) action log
-    // (free-space before/after, the 4 frame words, wake regs A/B,
-    // status, queue-state readback at 617).
+    // --- fw76 (v71): per-leg isolation of the SCIF status reactions +
+    // RX probing. fw75 proved the TX path but left the +0x30/+0x38
+    // (0x7c08f070/f8) reactions unattributed and the ch0-3 wake
+    // coupling unexplained. v71 snapshots the FULL 0x7c08f000 block
+    // after each single leg: S0 baseline, S1 post init-replication
+    // (pure SRAM writes — no SCIF register touched), S2 post wake RMW
+    // (0x7c08f014/044 |= 0xff00, 0x7c08f05c &= ~0x20), S3 post portal
+    // TX (the same API-0 frame as fw75). Then read-only probes
+    // (0x7c08f070/074/078/058/048, two rounds with delays) and a
+    // 32x32 poll of 0x7c08f078/070 hunting an MCU-less RX echo.
+    // Layout at 0x00414000 (host 0x094000, magic 0xDE793300, gen
+    // 0x00480071, 384 words): [0..8) header; [8..72) S0; [72..136) S1;
+    // [136..200) S2; [200..264) S3; [264..272) action log (264 free0,
+    // 265 crc word (expect 0x28ea0000), 266 queue-state readback
+    // (expect 1), 267 status after bit5 clear); [272..282) probe
+    // (070/074/078/058/048 round A then B); [282..304) zeros;
+    // [304..336) poll 0x7c08f078 x32; [336..368) poll 0x7c08f070 x32;
+    // [368..376) final (queue state, rxbuf flag|size<<16, 0x7c08f058,
+    // 0x7c08f048, 0x7c08f05c, wakeA, wakeB, 0).
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
-    stw(96, 75);
+    stw(96, 81);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3200); // experiment magic
-    wr(dst.add(1), 0x0047_0070); // gen marker (v70/fw75)
+    wr(dst, 0xDE79_3300); // experiment magic
+    wr(dst.add(1), 0x0048_0071); // gen marker (v71/fw76)
     wr(dst.add(2), 0x7c08_f000);
     wr(dst.add(3), 0xe002_64fc);
     wr(dst.add(4), 0xe002_6774);
-    wr(dst.add(5), 624);
+    wr(dst.add(5), 384);
     wr(dst.add(6), 0);
     wr(dst.add(7), 0);
     let mut mism = 0u32;
 
-    // leg 1: baseline snapshot
-    scif_snapshot(dst.add(8), &mut mism);
-    stw(96, 76);
+    // S0: baseline
+    scif_f000_snap(dst.add(8), &mut mism);
+    stw(96, 82);
     stw(107, mism);
 
-    // leg 2: init replication (pure SRAM writes, no patch code runs)
+    // leg 1: init replication (pure SRAM writes, no SCIF register)
     const Q: u32 = 0xe002_64fc;
-    stw(100, 0x500);
+    stw(100, 0x100);
     wr(Q as *mut u32, 1); // state 0 -> 1
-    wr((Q + 0x18) as *mut u32, 0); // seq seed halfword (+0x18/+0x1a)
-    wr((Q + 0x20) as *mut u32, 0); // wake_arg (+0x20), tx_idx (+0x21), rx_idx (+0x22)
-    wr((Q + 0x270) as *mut u32, 0); // seq counter (+0x270), rx seq (+0x272)
+    wr((Q + 0x18) as *mut u32, 0); // seq seed
+    wr((Q + 0x20) as *mut u32, 0); // wake_arg/tx_idx/rx_idx
+    wr((Q + 0x270) as *mut u32, 0); // seq counter + rx seq
     for i in 0..21u32 {
         for k in 0..7u32 {
             wr((Q + 0x24 + i * 28 + k * 4) as *mut u32, 0);
         }
     }
-    stw(100, 0x501);
-    wr(dst.add(617), (Q as *const u32).read_volatile()); // state readback
-    stw(96, 77);
+    wr(dst.add(266), (Q as *const u32).read_volatile()); // state readback
+    stw(96, 83);
 
-    // leg 3: wake setup
-    stw(100, 0x510);
+    // S1: post-init
+    scif_f000_snap(dst.add(72), &mut mism);
+    stw(107, mism);
+
+    // leg 2: wake RMW (registers only, no portal write)
+    stw(100, 0x110);
     let wa = (0x7c08_f014 as *const u32).read_volatile() | 0xff00;
     wr(0x7c08_f014 as *mut u32, wa);
     let wb = (0x7c08_f044 as *const u32).read_volatile() | 0xff00;
     wr(0x7c08_f044 as *mut u32, wb);
     let st = (0x7c08_f05c as *const u32).read_volatile() & !0x20u32;
     wr(0x7c08_f05c as *mut u32, st);
-    wr(dst.add(614), wa);
-    wr(dst.add(615), wb);
-    wr(dst.add(616), st);
-    stw(96, 78);
+    wr(dst.add(267), st);
+    stw(96, 84);
 
-    // leg 4: one API-0 frame through the TX FIFO portal
-    stw(100, 0x520);
-    let fs0 = (0x7c08_f048 as *const u32).read_volatile();
-    wr(dst.add(608), fs0);
+    // S2: post-wake
+    scif_f000_snap(dst.add(136), &mut mism);
+    stw(107, mism);
+
+    // leg 3: portal TX (the fw75 API-0 frame, words only)
+    stw(100, 0x120);
+    wr(dst.add(264), (0x7c08_f048 as *const u32).read_volatile()); // free0
     let mut frame = [0u8; 16];
     frame[0] = 0x44; // magic
     frame[1] = 0x34;
     frame[2] = 0x12; // time 0x1234
     frame[3] = 0x07;
     frame[4] = 0x00; // len 7
-    frame[5] = 0x00; // reserved
-    frame[6] = 0x00;
-    frame[7] = 0x00; // cmd 0 (API 0)
-    frame[8] = 0x00;
-    frame[9] = 0x00; // seq 0
-                     // frame[10..12] = crc (zero during the computation), 12..16 src/dst/msg 0
     let crc = scif_crc16(&frame[..12]);
     frame[10] = crc as u8;
     frame[11] = (crc >> 8) as u8;
-    let mut words = [0u32; 4];
-    for (i, w) in words.iter_mut().enumerate() {
-        *w = u32::from_le_bytes([
-            frame[i * 4],
-            frame[i * 4 + 1],
-            frame[i * 4 + 2],
-            frame[i * 4 + 3],
-        ]);
-        wr(dst.add(609 + i), *w);
-    }
+    let w2 = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
+    wr(dst.add(265), w2); // expect 0x28ea0000 (seq 0, crc 0x28ea)
+    let words = [0x0712_3444u32, 0, w2, 0];
     for &w in &words {
         wr(0x7c08_f054 as *mut u32, w);
     }
     for _ in 0..(1 << 20) {
         core::hint::spin_loop();
     }
-    let fs1 = (0x7c08_f048 as *const u32).read_volatile();
-    wr(dst.add(613), fs1);
-    stw(96, 79);
+    stw(96, 85);
 
-    // leg 5: post snapshot + done
-    scif_snapshot(dst.add(308), &mut mism);
+    // S3: post-tx
+    scif_f000_snap(dst.add(200), &mut mism);
     stw(107, mism);
-    stw(100, 624);
-    wr(dst.add(7), 0xDE79_3200); // done magic
-    stw(121, 0xDE79_3200);
-    stw(96, 80);
+
+    // read-only probes: 070/074/078/058/048, two rounds with delays
+    stw(96, 86);
+    let probe = [
+        0x7c08_f070u32,
+        0x7c08_f074,
+        0x7c08_f078,
+        0x7c08_f058,
+        0x7c08_f048,
+    ];
+    let mut pi = 272usize;
+    for _round in 0..2u32 {
+        for &a in &probe {
+            stw(100, pi as u32);
+            let v = (a as *const u32).read_volatile();
+            wr(dst.add(pi), v);
+            if dst.add(pi).read_volatile() != v {
+                mism += 1;
+            }
+            pi += 1;
+            for _ in 0..(1 << 18) {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    stw(107, mism);
+
+    // RX echo poll: 32x 0x7c08f078, then 32x 0x7c08f070
+    stw(96, 87);
+    for i in 0..32u32 {
+        stw(100, i);
+        let v = (0x7c08_f078 as *const u32).read_volatile();
+        wr(dst.add(304 + i as usize), v);
+        for _ in 0..(1 << 18) {
+            core::hint::spin_loop();
+        }
+    }
+    for i in 0..32u32 {
+        stw(100, 0x40 + i);
+        let v = (0x7c08_f070 as *const u32).read_volatile();
+        wr(dst.add(336 + i as usize), v);
+        for _ in 0..(1 << 18) {
+            core::hint::spin_loop();
+        }
+    }
+
+    // final state
+    stw(100, 0x150);
+    wr(dst.add(368), (Q as *const u32).read_volatile()); // queue state
+    wr(dst.add(369), (0xe002_6774 as *const u32).read_volatile()); // rxbuf flag|size<<16
+    wr(dst.add(370), (0x7c08_f058 as *const u32).read_volatile()); // TX word counter
+    wr(dst.add(371), (0x7c08_f048 as *const u32).read_volatile()); // free space
+    wr(dst.add(372), (0x7c08_f05c as *const u32).read_volatile()); // status
+    wr(dst.add(373), (0x7c08_f014 as *const u32).read_volatile()); // wake A
+    wr(dst.add(374), (0x7c08_f044 as *const u32).read_volatile()); // wake B
+    wr(dst.add(375), 0);
+    stw(107, mism);
+    stw(100, 384);
+    wr(dst.add(7), 0xDE79_3300); // done magic
+    stw(121, 0xDE79_3300);
+    stw(96, 88);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
     // 0x417740) — every pass rewrites the idempotent words (M1-M6/gen/
@@ -1681,7 +1711,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0044);
+        stw(6, 0x2000_0045);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

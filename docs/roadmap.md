@@ -331,8 +331,10 @@ registers. **FW75 FIRED (2026-12-30): the WM-side SCIF hardware path is
 proven** — TX portal accepted the frame (counter `0x7c08f058`: 0→4),
 firmware CRC16 matched, wake RMW + queue init verified, otherOn set;
 and `0x7c08f000` decoded as four coupled SCIF channels (stride 0x40,
-types A/B; §8.10). Next probe: isolate the `+0x30/+0x38` RX-status
-reactions per leg, then RX-register probing.
+types A/B; §8.10). Next probe staged as **fw76/wm0 v71**: per-leg
+snapshots (S0-S3) isolating init vs wake vs portal effects on
+`0x7c08f070/f8`, first-ever read-only probe of `0x7c08f074`, and a
+32x32 RX echo poll (protocol.md §8.11) — awaiting a fire window.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`
