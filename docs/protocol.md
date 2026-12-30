@@ -1221,3 +1221,60 @@ hazard range after a write, looking for any loopback/peer activity),
 then the responder contract proper: what the peer of the type-B port
 actually is (dormant MCU vs external), and whether the held-write
 flush behavior can be leveraged for a queue-free TX ring.
+
+
+### 8.22 fw90 RESULT: RX side is static, the TX FIFO HOLDS the frame, and the registered MCU functions are PHY/config accessors
+
+Fired 2026-12-30 (wm0 v85, `st[96]=187`, page readback 0 mismatches,
+sentinel 0xCAFE intact, zero traps, wm0 alive, double-read SAME).
+
+**TX counted again, immediately**: f078 `0x4400004c → 0x44000058`
+(+12 bytes — fw89's +12 persisted in PRE, so the counters survive
+across fires and the write counted in-fire this time); f058 0 → 4 —
+**the +4-for-3-words quirk reproduced exactly** (fw89 also +4), so it
+is systematic, not a fluke (likely a status/padding entry or a
+flush artifact — parked).
+
+**The hazard-range readout is the star**: `0x7c08f054` (TX portal)
+reads back **`0x28ea0000` — our frame's last word**. The TX FIFO
+**HOLDS the frame** (no peer drains it) and the portal is readable.
+`0x64 = 0x4441` (the known constant); everything else in
+`0x50-0x6c` reads 0.
+
+**RX side: completely static.** Three observation time points (~1 s
+apart) word-for-word identical: f070 = 0xff, f078 = 0x44000058,
+f05c = 0, rxbuf = 0, queue state = 1. No loopback, no peer activity —
+the type-B port's peer does not respond (dormant MCU or unwired).
+
+**Done-magic collateral lesson**: dst[2108] = `0x004150f0` (inside
+the `0x00415000` MCU-heartbeat/capture area) and st[121] both read
+0 — clobbered by the known collateral writers (capture-area ticks +
+the patch garbage-pointer writes that target st[93]/st[95]/st[121]).
+wm0's flow completed (st[96]=187, st[107]=0 stuck). **Rule: place the
+done magic away from `0x004150xx` and st[121].**
+
+**The two dumped pages (0xe0029000 / 0xe002a000, both 100% nonzero,
+no strings — pure code) identify the ULM2-registered MCU functions:**
+
+- `0xe002902e` — tiny accessor stubs: `lbugp a0,[gp-0x258c]` (get a
+  byte) / `sbgp a1,[gp-0x2596]` guarded by a state==5 check.
+- `0xe002904c` — a **5-entry config table reader**: indexes a table
+  at **`0xe0043c18`** (a NEW region — 0xe004xxxx, outside sec-1's
+  0xe0020000-0xe0037fff) and copies bytes out per arg a1 ∈ {3,4,5}.
+  The WM side can call it to read MCU config/version data.
+- `0xe002a140` — **hardware status readout + DFE/PHY poke**: reads
+  bytes from the **`0xe0055xxx` status block** (+0x29, +0x2b, -0x65,
+  -0x90 — another new region), logs them via the logger hook with a
+  format at `0xe0043a38`, writes flag 1 to `0xe0054b6e`, then writes
+  `0x95` to **`0x830ad400`** — the `0x83xxxxxx` DFE/PHY register
+  space (the space whose host reads are gated, quirks).
+
+**Interpretation**: the ULM2 mixed pointer table registers the MCU's
+**PHY/DFE control and config-query accessors** — the WM→MCU handoff
+for RF work. For the IQ SDR goal this is the command surface: whatever
+drives the DFE/PHY (0x83xxxxxx) and the 0xe0055xxx status block goes
+through MCU code reachable by calling these registered functions with
+gp set. Next RE targets: the `0xe0043c18` table contents, the
+`0xe0055xxx` status block layout, and the `0x830ad400` register's
+role (one new page-dump fire covers 0xe0043000/0xe0055000; 0x83xxxxxx
+needs the HIF path or an MCU-side reader).

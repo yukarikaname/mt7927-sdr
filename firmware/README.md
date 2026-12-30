@@ -1354,6 +1354,18 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw90 (2026-12-30, FIRED): RX static + TX FIFO holds the frame +
+  the registered MCU functions identified (wm0 v85).** The portal
+  write counted (+12 bytes, +4-word quirk reproduced); `0x7c08f054`
+  reads back our frame's last word (held, no peer drains); three
+  observation time points word-for-word static (no loopback). Both
+  dumped pages (0xe0029000/0xe002a000, 100% nonzero code) decode as
+  **PHY/DFE config + status accessors**: gp-slot stubs, a 5-entry
+  config table reader at `0xe0043c18`, and a status-block readout
+  (`0xe0055xxx`) + DFE/PHY poke (`0x830ad400`) — the WM→MCU RF
+  command surface (§8.22). Done-magic collateral lesson recorded
+  (avoid `0x004150xx`/st[121]).
+
 - **fw88/fw89 (2026-12-30, FIRED): the wm0-driven SCIF TX
   primitive is LIVE (wm0 v83/v84).** fw87's engine main path hangs on
   flow control (patch FIFO writer waits for free space, peer dormant);

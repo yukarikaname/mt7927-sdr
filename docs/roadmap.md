@@ -403,9 +403,14 @@ fw88's block was reset by the hang-induced driver reload storm;
 **fw89 FIRED (2026-12-30): THE WM-DRIVEN SCIF TX PRIMITIVE IS
 LIVE** — direct portal write counted +12 bytes (f078 0x40→0x4c,
 magic latch 0x44), f058 0→4 (counting quirk), clean dump, zero traps
-(§8.21). Next: RX-side observation + the responder contract (who is
-the type-B port's peer, queue-free TX ring via the held-write
-flush).
+(§8.21). **fw90 FIRED (2026-12-30): RX side static, the TX FIFO
+HOLDS the frame** (portal `0x54` reads back our CRC word; counters
++12/+4 reproduced), and the dumped pages identify the ULM2-registered
+MCU functions as **PHY/DFE config + status accessors** (config table
+`0xe0043c18`, status block `0xe0055xxx`, DFE/PHY poke `0x830ad400`) —
+the WM→MCU RF command surface (§8.22). Next: dump 0xe0043000/
+0xe0055000 pages; the responder contract now has a concrete command
+surface.
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

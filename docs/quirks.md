@@ -33,6 +33,17 @@
 
 ## Firmware image hazards
 
+- **The done magic must avoid `0x004150xx` and st[121] (fw90).**
+  Both got zeroed by the known collateral writers (the
+  0x00415000 MCU-heartbeat/capture area ticks and the patch
+  garbage-pointer writes that target st[93]/st[95]/st[121]) while
+  wm0's flow had completed (st[96] stuck-value proof). Pick done
+  magic words outside those zones.
+- **The TX FIFO HOLDS undelivered frames and the portal reads back
+  (fw90).** With no peer draining, `0x7c08f054` reads back the last
+  written word (our frame's CRC word `0x28ea0000`); the hazard range
+  `0x50-0x6c` is otherwise static (0x64 = 0x4441 constant). A future
+  peer that drains would receive held frames.
 - **SCIF portal writes are HELD (not dropped) when the block's TX
   path is disabled, and counters can lag a fire boundary (fw88/fw89).**
   After a hang-induced driver reload storm zeroed the block (f048=0),
