@@ -615,6 +615,17 @@
 //! entry 0 immediately before the call (the wipe raced the plant in
 //! fw97/98); (c) the fire script prints st[17]/st[18]/st[59..67].
 //! Magic 0xDE794A00, gen marker 0x005f0094, 296 words.
+//! v95 (fw100): fw99's skips ran with mie=0 (the handler masks all
+//! interrupts before the cause check) — if the resumed code waits on
+//! an interrupt it never wakes (fw99 froze at the call with st[66]=5
+//! skips counted). v95: (a) bank mie at trap entry, restore it on
+//! the ecall skip path; (b) an 8-deep trap ring st[40..47]=epc /
+//! st[48..55]=a0 records every skip (fw99 showed the LAST ecall's
+//! a0 = 0x0220039c, the api2 hook slot — a ROM notify/doorbell
+//! service bridge); (c) the block dumps three ROM windows
+//! (0x00807000/0x00809400/0x00813D00, 64 words each) before the
+//! call for offline disassembly. Magic 0xDE794B00, gen marker
+//! 0x00600095, 488 words.
 //!//! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
 //!
@@ -949,7 +960,9 @@ const MB: u32 = 0x0040_83c0;
 ///          slot (st[100] = poll count); done magic 0xDE794A00.
 ///          v94 (fw99): same phases; trap context st[59..66] +
 ///          st[17]/st[18] now also filled for ecall skips; done
-///          magic 0xDE794A00.
+///          magic 0xDE794A00. v95 (fw100): same phases + three
+///          ROM-window dumps in section 2; trap ring st[40..47]
+///          (epc) / st[48..55] (a0); done magic 0xDE794B00.
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1284,6 +1297,16 @@ unsafe extern "C" fn trap_handler() {
     // makes the park stick; for interrupts it guarantees the MRET resume
     // cannot re-trap (a level-pending MSIP needs its per-source enable,
     // which stays clear until something re-arms it).
+    // fw100 (v95): bank the interrupted mie BEFORE masking — the
+    // ecall skip-resume path restores it (fw99's skips ran with
+    // mie=0; if the resumed ROM/patch code then waits on an
+    // interrupt (wfi), it never wakes and the core hangs — fw99's
+    // freeze at the call with st[66]=5).
+    core::arch::asm!(
+        "csrr t0, mie",
+        "sw t0, -128(sp)",
+        options(nostack, preserves_flags),
+    );
     core::arch::asm!("csrw mie, zero", options(nostack));
     let cause: usize;
     let epc: usize;
@@ -1343,6 +1366,13 @@ unsafe extern "C" fn trap_handler() {
         ST.add(65).write_volatile(a3 as u32);
         let n = ST.add(66).read_volatile();
         ST.add(66).write_volatile(n.wrapping_add(1));
+        // fw100 (v95): ecall/trap ring — the first 8 traps' epc +
+        // a0 land in st[40..47] / st[48..55] (st[20..57] held the
+        // stale fw26 sweep values).
+        if (n as usize) < 8 {
+            ST.add(40 + n as usize).write_volatile(epc as u32);
+            ST.add(48 + n as usize).write_volatile(a0 as u32);
+        }
         if !is_irq {
             // fw29: duplicate the exception context (st[17]/st[18]
             // survive a later interrupt-path overwrite of st[59..65]).
@@ -1358,6 +1388,10 @@ unsafe extern "C" fn trap_handler() {
                     "csrr t1, mepc",
                     "addi t1, t1, 4",
                     "csrw mepc, t1",
+                    // fw100: restore the interrupted mie so resumed
+                    // code that waits on interrupts can wake.
+                    "lw t0, -128(sp)",
+                    "csrw mie, t0",
                     options(nostack, preserves_flags),
                 );
             } else {
@@ -1574,7 +1608,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_005c); // generation v71 (fw99)
+    stw(6, 0x2000_005d); // generation v72 (fw100)
                          // fw82 (v77): boot counter — a reset loop shows st[93] > 1 at read
                          // time (SRAM survives warm resets).
     {
@@ -1904,46 +1938,48 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw98 (v93): THE INTAKE CALL, tail-aware. fw97 proved the
-    // init's async tail (pool memset -> counters -> api2 slot write
-    // -> hook installer) races the experiment sections: fw97 read
-    // hook slot = 0, its plant was wiped by the tail's memset, and
-    // the call went to address 0 (hang; the re-armed capture engine
-    // swept the window). v93 sequence: init -> sentinel -> disarm ->
-    // wake RMW -> settle -> POLL the hook slot (0x0220039c) until it
-    // lands in 0xe0022700-0xe00227ff (the tail's completion marker;
-    // 64 polls x 2^22 spins) -> re-disarm (the tail RE-ARMS capture)
-    // -> settle -> header self-heal -> pre-reads -> region dump ->
-    // slots/target -> entry0/staging pre -> PLANT -> post-plant ->
-    // CALL (skipped with a 0x5A5A5A5A marker unless the target is
-    // in range) -> post-call sections -> settles -> done.
-    // Layout: 296 words at 0x00414000 (host 0x094000, magic
-    // 0xDE794A00, gen 0x005f0094): [0..8) header; [8..16) pre-reads;
+    // --- fw100 (v95): THE INTAKE CALL, ecall-aware. fw99 proved
+    // the tail poll works (hook 0xe0022718, target 0xe002271a) and
+    // the intake call chain executes ROM ecall services (5 skips;
+    // the last had a0 = 0x0220039c = the api2 hook slot — a
+    // notify/doorbell bridge) — but froze after the skips, most
+    // likely because the handler's `csrw mie, zero` left interrupts
+    // masked on the resume path (a wfi wait then never wakes).
+    // v95: mie is banked at trap entry and restored on the ecall
+    // skip; an 8-deep trap ring (st[40..47] epc / st[48..55] a0)
+    // records every skip; and three ROM windows (0x00807000,
+    // 0x00809400, 0x00813D00 — the fw98/fw99 ecall sites and the
+    // FIFO-writer-hook region intake calls) are dumped read-only
+    // before the call for offline disassembly.
+    // Layout: 488 words at 0x00414000 (host 0x094000, magic
+    // 0xDE794B00, gen 0x00600095): [0..8) header; [8..16) pre-reads;
     // [16..32) region dump 0xe0022700 (16 w); [32..39) slots {hook
-    // first, poll count, hook final, target, q_w0, q_w8, ctl};
-    // [39..59) entry0 pre-plant (20 w); [59..127) staging pre (68 w);
-    // [127..147) entry0 post-plant; [147..149) counters {alloc, cur};
-    // [149..169) post-call entry0 (0x5A5A5A5A at [149] = call
-    // skipped); [169..185) post-call queue (16 w); [185..253)
-    // post-call staging (68 w); [253..261) post-call regs {alloc,
-    // cur, f058, f078, f070, f074, f05c, hook}; [261..277) region
-    // dump after the call; [277..285) settle re-read; [285..293)
-    // settle2 re-read; [293..296) zero. Word [5] = second done
+    // first, polls, hook final, target, q_w0, q_w8, ctl};
+    // [39..103) ROM 0x00807000 (64 w); [103..167) ROM 0x00809400
+    // (64 w); [167..231) ROM 0x00813D00 (64 w); [231..251) entry0
+    // pre-plant (20 w); [251..319) staging pre (68 w); [319..339)
+    // entry0 post-plant; [339..341) counters {alloc, cur};
+    // [341..361) post-call entry0 (0x5A5A5A5A at [341] = call
+    // skipped); [361..377) post-call queue (16 w); [377..445)
+    // post-call staging (68 w); [445..453) post-call regs {alloc,
+    // cur, f058, f078, f070, f074, f05c, hook}; [453..469) region
+    // dump after the call; [469..477) settle re-read; [477..485)
+    // settle2 re-read; [485..488) zero. Word [5] = second done
     // magic (written last).
     for _ in 0..(1 << 25) {
         core::hint::spin_loop();
     }
     stw(96, 230);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_4A00); // experiment magic
-    wr(dst.add(1), 0x005f_0094); // gen marker (v93/fw98)
+    wr(dst, 0xDE79_4B00); // experiment magic
+    wr(dst.add(1), 0x0060_0095); // gen marker (v95/fw100)
     wr(dst.add(2), 0xe002_2700); // region dump base
     wr(dst.add(3), 0xe002_7368); // entry0
     wr(dst.add(4), 0x0220_039c); // api2 hook slot
     wr(dst.add(5), 0); // second done magic (written last)
-    wr(dst.add(6), 296);
+    wr(dst.add(6), 488);
     wr(dst.add(7), 0);
-    for i in 293..296 {
+    for i in 485..488 {
         wr(dst.add(i), 0);
     }
 
@@ -2014,13 +2050,13 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     // fw96 hardening #2: re-disarm + header self-heal
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4A00 {
-        wr(dst, 0xDE79_4A00);
-        wr(dst.add(1), 0x005f_0094);
+    if dst.read_volatile() != 0xDE79_4B00 {
+        wr(dst, 0xDE79_4B00);
+        wr(dst.add(1), 0x0060_0095);
         wr(dst.add(2), 0xe002_2700);
         wr(dst.add(3), 0xe002_7368);
         wr(dst.add(4), 0x0220_039c);
-        wr(dst.add(6), 296);
+        wr(dst.add(6), 488);
         wr(dst.add(7), 0);
     }
 
@@ -2071,9 +2107,6 @@ pub unsafe extern "C" fn _start() -> ! {
     dump!(16, 0xe002_2700, 16, 2);
 
     // ===== TAIL-AWARE: poll the api2 hook slot (section 3) =====
-    // The init's async tail writes the slot LAST-ish (after the pool
-    // memset); a non-zero in-range slot = the tail finished its
-    // memset+slot phase. 64 polls x 2^22 spins.
     stw(96, 235);
     wr(0x8002_3090 as *mut u32, 0x400);
     stw(101, 3);
@@ -2098,13 +2131,13 @@ pub unsafe extern "C" fn _start() -> ! {
         core::hint::spin_loop();
     }
     wr(0x8002_3090 as *mut u32, 0x400);
-    if dst.read_volatile() != 0xDE79_4A00 {
-        wr(dst, 0xDE79_4A00);
-        wr(dst.add(1), 0x005f_0094);
+    if dst.read_volatile() != 0xDE79_4B00 {
+        wr(dst, 0xDE79_4B00);
+        wr(dst.add(1), 0x0060_0095);
         wr(dst.add(2), 0xe002_2700);
         wr(dst.add(3), 0xe002_7368);
         wr(dst.add(4), 0x0220_039c);
-        wr(dst.add(6), 296);
+        wr(dst.add(6), 488);
         wr(dst.add(7), 0);
     }
     // runtime target choice from the CONFIRMED hook value
@@ -2123,13 +2156,19 @@ pub unsafe extern "C" fn _start() -> ! {
     wr(dst.add(37), (0xe002_6504 as *const u32).read_volatile());
     wr(dst.add(38), (0x7c05_b150 as *const u32).read_volatile());
 
+    // ROM window dumps (sections 16/17/18) — read-only; a load
+    // fault here parks with st[96]=234 (ROM readability question)
+    dump!(39, 0x0080_7000, 64, 16);
+    dump!(103, 0x0080_9400, 64, 17);
+    dump!(167, 0x0081_3D00, 64, 18);
+
     // entry0 pre-plant (section 4) + staging pre (section 5)
     stw(96, 236);
-    dump!(39, 0xe002_7368, 20, 4);
+    dump!(231, 0xe002_7368, 20, 4);
     stw(96, 237);
-    dump!(59, 0xe002_6774, 68, 5);
+    dump!(251, 0xe002_6774, 68, 5);
 
-    // plant the test message (section 6) — AFTER the tail's memset
+    // plant the test message (section 6)
     stw(96, 238);
     wr(0x8002_3090 as *mut u32, 0x400);
     let e0 = 0xe002_7368 as *mut u32;
@@ -2142,13 +2181,12 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     // post-plant readback (section 7) + counters
     stw(96, 239);
-    dump!(127, 0xe002_7368, 20, 7);
-    rd!(147, &[0xe002_64f8u32, 0xe002_64f4], 7);
+    dump!(319, 0xe002_7368, 20, 7);
+    rd!(339, &[0xe002_64f8u32, 0xe002_64f4], 7);
 
-    // fw99: RE-PLANT entry 0 immediately before the call — fw97/98
+    // fw99: RE-PLANT entry 0 immediately before the call (fw97-99
     // saw the plant wiped between section 6 and the section-7
-    // readback (a second wipe source beyond the tail's memset; the
-    // post-plant log keeps the evidence, the re-plant defeats it).
+    // readback — a second wipe source beyond the tail's memset).
     wr(e0, 0x0020_0001);
     wr(e0.add(1), 0);
     wr(e0.add(2), 2);
@@ -2202,24 +2240,23 @@ pub unsafe extern "C" fn _start() -> ! {
             );
         };
     } else {
-        // invalid target: skip the call, mark it in the log
-        wr(dst.add(149), 0x5A5A_5A5A);
+        wr(dst.add(341), 0x5A5A_5A5A);
     }
-    // the call returned (or trapped/hung — st[8]/st[9] + freeze
-    // localize it; the pre-call log is complete either way)
+    // the call returned (or trapped/hung — the trap ring st[40..55]
+    // + st[59..66] record every skip; the pre-call log is complete)
     stw(96, 241);
 
     // post-call entry0 (section 9) + queue (10) + staging (11)
-    dump!(149, 0xe002_7368, 20, 9);
+    dump!(341, 0xe002_7368, 20, 9);
     stw(96, 242);
-    dump!(169, 0xe002_64fc, 16, 10);
+    dump!(361, 0xe002_64fc, 16, 10);
     stw(96, 243);
-    dump!(185, 0xe002_6774, 68, 11);
+    dump!(377, 0xe002_6774, 68, 11);
 
     // post-call regs (section 12) + region after (13)
     stw(96, 244);
     rd!(
-        253,
+        445,
         &[
             0xe002_64f8u32,
             0xe002_64f4,
@@ -2233,7 +2270,7 @@ pub unsafe extern "C" fn _start() -> ! {
         12
     );
     stw(96, 245);
-    dump!(261, 0xe002_2700, 16, 13);
+    dump!(453, 0xe002_2700, 16, 13);
 
     // settle + re-read (section 14)
     for _ in 0..(1 << 21) {
@@ -2242,7 +2279,7 @@ pub unsafe extern "C" fn _start() -> ! {
     stw(96, 246);
     wr(0x8002_3090 as *mut u32, 0x400);
     rd!(
-        277,
+        469,
         &[
             0xe002_7368u32,
             0xe002_736c,
@@ -2262,7 +2299,7 @@ pub unsafe extern "C" fn _start() -> ! {
     }
     stw(96, 248);
     rd!(
-        285,
+        477,
         &[
             0xe002_7368u32,
             0xe002_736c,
@@ -2278,9 +2315,9 @@ pub unsafe extern "C" fn _start() -> ! {
 
     stw(107, mism);
     // done: double-placed magic (st[121] + window word [5])
-    wr(dst.add(5), 0xDE79_4A00);
-    stw(121, 0xDE79_4A00);
-    stw(100, 296);
+    wr(dst.add(5), 0xDE79_4B00);
+    stw(121, 0xDE79_4B00);
+    stw(100, 488);
     stw(96, 250);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -2299,7 +2336,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_005c);
+        stw(6, 0x2000_005d);
         stw(7, HB);
         // fw80 (v75): the CR9/CR0 re-reads are GONE — the patch init
         // (fw79+) gates the 0x8002 ICAP space, and re-reading CR9 every
