@@ -312,6 +312,14 @@ and src/dst/msg outside the CRC), the custom CRC16 at `0xe0021318`
 spec: `docs/protocol.md` §8. RX parser `0xe0021800+` still needs a
 dump; FW-1 SCIF responder implementation is next once a fire window is
 allowed.
+**fw74 UPDATE (2026-12-30, offline-prepared, not fired) — SCIF RX
+parser dump staged.** wm0 v69 (`gen 0x20000043`) dumps sec-1
+`0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`
+(host `0x094000`, magic `0xDE793100`, `st[100]` progress,
+`st[107]` mismatch, `st[121]` done). This is the RX half the fw73 TX
+decode left at `0xe0021800+`; no SCIF register writes yet. Release
+build 8200 B, script `build/fire/fw74.sh` passes `sh -n`; waiting for
+an explicit fire window.
 **fw72 UPDATE (2026-12-30) — vendor-mode driver gate restores 6 GHz
 Wi-Fi (Band 4, 50 channels; lab 6 GHz association verified), but NOT
 the IQ SDR path: 6 GHz IQ capture still requires FW-1/tuning (items 1

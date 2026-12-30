@@ -407,3 +407,33 @@ The RX parser and its per-API dispatch live beyond the dumped sec-1
 page (`0xe0021800-0xe00224ff`); `validate_rx()` in
 `firmware/proto/src/scif.rs` implements the header validation those
 strings imply (size, magic, CRC over bytes 0..12, expected seq).
+
+### 8.8 fw74 RX dump and first SCIF TX experiment (prepared offline)
+
+The fw73 decode covers `0xe0020000-0xe00217ff`; the RX parser starts at
+`0xe0021800`. **fw74 (wm0 v69)** replaces the fw71 snapshot block with a
+readback-verified 8 KiB dump of **`0xe0021800-0xe00237ff`** (2048
+words; fw69 already read sec-1 clean through `0xe0037fff`) to
+`0x00414000` (host `0x094000`). Header magic `0xDE793100`, gen marker
+`0x00430069`, then start `0xE0021800`, word count `0x800`, three zeros,
+and done magic. Living-block progress: `st[96]=70` dumping / `74` done,
+`st[100]` source word index, `st[107]` readback mismatch count,
+`st[121]` done magic. No SCIF registers are written in this fire.
+
+After decoding the RX slot layout from that dump, the first TX
+experiment is staged in two independent legs (one variable per fire):
+
+1. **Init leg** — call the patch feature dispatcher `0xe0020a9e` with
+   api 0 (or reproduce `_scif_init_internal` at `0xe002099c`: gp hooks
+   gp-0x122fc → `0xe00200b0`, gp-0x122e4 → `0xe002015e`, and queue
+   state 0 → 1) and read back `0xe00264fc` state/TX/RX indices, the
+   gp slots, and `0x7c08f040` bit30. Expected: state 1, counters zero.
+2. **Wake/TX leg** — drive the wake path from the state machine
+   (`0x7c08f014/044 |= 0xff00`, API 2 `cmd_wake`) or write one packet
+   built with `firmware/proto/src/scif.rs` through the TX FIFO portal
+   (`0x7c08f054`, free space `0x7c08f048[23:16]`, MCR `0x7c08e010`
+   workaround, `ctl_state 0x7c05b150 == 2`), snapshotting the queue
+   state, timers and any inbound RX frame for validation with
+   `validate_rx()`.
+
+Both legs require an explicit fire window before any live test.

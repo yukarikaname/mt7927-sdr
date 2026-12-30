@@ -426,6 +426,11 @@
 //! v68 snapshots five SCIF blocks three times (mid-storm / post-storm
 //! / idle) to prove WM-core readability and capture the patch's SCIF
 //! state with the WM side silent.
+//! v69 (fw74, offline-prepared): dump the sec-1 SCIF RX parser region
+//! 0xe0021800-0xe00237ff (8 KiB) readback-verified to 0x00414000
+//! (magic 0xDE793100) — the RX half beyond the fw71/fw73 page
+//! (0xe0020000-0xe00217ff). No SCIF register writes yet; the TX
+//! experiment follows once the RX slot/parser decode is complete.
 //!
 //! FW_START jumps here (override address 0x0091c000, decoded from the
 //! vendor region table; `.text.entry` placement is LOAD-BEARING — fw0t).
@@ -642,6 +647,10 @@ const MB: u32 = 0x0040_83c0;
 ///          (hang localization), st[107] = mismatch count, st[121] =
 ///          snapshot magic 0xDE793000; the snapshots land at
 ///          0x00414000 (host 0x094000, 8-word header + 3 x 256).
+/// v69 (fw74) reuses: st[96] = 70 (dumping) / 74 (done), st[100] =
+///          source-word progress, st[107] = mismatch count, st[121] =
+///          dump magic 0xDE793100; the dump lands at 0x00414000 (host
+///          0x094000, 8-word header + 2048 words from 0xe0021800).
 ///
 /// The free-run engine clobbers the page BEFORE the disarm (fw0t/u), so
 /// the block is re-written every heartbeat pass (idempotent values;
@@ -1140,7 +1149,7 @@ pub unsafe extern "C" fn _start() -> ! {
         mb(slot, 0);
     }
     stw(12, 0xDE79_27AA); // magic (living block)
-    stw(6, 0x2000_0042); // generation v45 (fw71)
+    stw(6, 0x2000_0043); // generation v46 (fw74)
     stw(8, 0); // clear stale local trap cause
     stw(9, 0); // clear stale local trap epc
                // fw26 (v30): clear the stale one-shot living-block slots — the
@@ -1464,71 +1473,50 @@ pub unsafe extern "C" fn _start() -> ! {
     // Known unknowns: BASE/CNT encoding and whether prefetch matters
     // (EXT_CTRL reads 0) — a non-advancing DIDX records the full state
     // for the next iteration.
-    // --- fw71 (v68): the SCIF register snapshots. fw70 identified
-    // sec-1 as the SCIF UART feature (sys_patch_common_scif_uart.c):
-    // the WM<->patch command transport is a serial FIFO link in
-    // register space — 0x7c08f02c irqmsk / 0x7c08f054 TX portal /
-    // 0x7c08f05c status / 0x7c08e010 MCR / 0x7c05b150 ctl_state /
-    // 0x70013014 bit9 "otherOn". v68 snapshots five blocks three
-    // times (S1 after a short delay = mid-storm, S2/S3 later =
-    // post-storm + idle): B0 0x7c08f000+0..63 (SKIP 0x50-0x57:
-    // RX-FIFO-pop / TX-portal read hazard — placeholder 0xDE7900xx
-    // marks the skip), B1 0x7c08e000+0..63, B2 0x7c05b100+0..63,
-    // B3 0x70013000+0..31, B4 0xe00264c0+0..31. 256 words per
-    // snapshot x3 = 768 + 8 header at 0x00414000 (host 0x094000,
-    // magic 0xDE793000). Progress: st[96] = 70+snap, st[100] =
-    // block index (a hang localizes to snapshot+block), st[107] =
-    // mismatch count (updated per snapshot).
-    const SNAP_BLOCKS: [(u32, u32); 5] = [
-        (0x7c08_f000, 64),
-        (0x7c08_e000, 64),
-        (0x7c05_b100, 64),
-        (0x7001_3000, 32),
-        (0xe002_64c0, 32),
-    ];
-    const BOFF: [usize; 5] = [0, 64, 128, 192, 224];
+    // --- fw74 (v69): the SCIF RX parser dump. fw73 decoded the TX
+    // half of sec-1 (0xe0020000-0xe00217ff) offline; the RX parser
+    // starts at 0xe0021800 (log strings at 0xe0021700-0xe00217ff:
+    // Rx log, invalid size, seq exp/rel, checksum fail, retry limit,
+    // ignore cmd_wake, dropping slp cmd) and is read here. v69
+    // dumps 8 KiB from 0xe0021800 to 0xe00237ff readback-verified to
+    // 0x00414000 (host 0x094000, magic 0xDE793100, gen 0x430069):
+    // 8-word header + 2048 words. Progress: st[96]=70 while dumping /
+    // 74 done; st[100] = source word index; st[107] = mismatch
+    // count; dst[7] = done magic. No SCIF register writes yet — the
+    // TX/responder experiment follows once the RX slot layout is
+    // decoded from this page.
+    for _ in 0..(1 << 25) {
+        core::hint::spin_loop();
+    }
+    stw(96, 70);
     let dst = 0x0041_4000 as *mut u32;
-    wr(dst, 0xDE79_3000); // snapshot magic
-    wr(dst.add(1), 0x0042_0068); // gen marker (v68/fw71)
-    wr(dst.add(2), SNAP_BLOCKS[0].0);
-    wr(dst.add(3), SNAP_BLOCKS[1].0);
-    wr(dst.add(4), SNAP_BLOCKS[2].0);
-    wr(dst.add(5), SNAP_BLOCKS[3].0);
-    wr(dst.add(6), SNAP_BLOCKS[4].0);
+    const START: u32 = 0xe002_1800;
+    const WORDS: u32 = 2048;
+    wr(dst, 0xDE79_3100); // dump magic
+    wr(dst.add(1), 0x0043_0069); // gen marker (v69/fw74)
+    wr(dst.add(2), START);
+    wr(dst.add(3), WORDS);
+    wr(dst.add(4), 0);
+    wr(dst.add(5), 0);
+    wr(dst.add(6), 0);
     wr(dst.add(7), 0);
     let mut mism = 0u32;
-    for snap in 0..3u32 {
-        if snap == 0 {
-            for _ in 0..(1 << 24) {
-                core::hint::spin_loop();
-            }
+    for w in 0..WORDS {
+        let v = ((START as usize + w as usize * 4) as *const u32).read_volatile();
+        let out = dst.add(8 + w as usize);
+        wr(out, v);
+        if out.read_volatile() != v {
+            mism += 1;
         }
-        stw(96, 70 + snap);
-        for (bi, &(base, len)) in SNAP_BLOCKS.iter().enumerate() {
-            stw(100, bi as u32);
-            let out = dst.add(8 + snap as usize * 256 + BOFF[bi]);
-            for j in 0..len {
-                let v = if bi == 0 && (0x50..0x58).contains(&j) {
-                    0xDE79_0000 | j
-                } else {
-                    unsafe { ((base + j * 4) as *const u32).read_volatile() }
-                };
-                wr(out.add(j as usize), v);
-                if out.add(j as usize).read_volatile() != v {
-                    mism += 1;
-                }
-            }
-        }
-        stw(107, mism);
-        if snap < 2 {
-            for _ in 0..(1 << 25) {
-                core::hint::spin_loop();
-            }
+        if w % 128 == 127 {
+            stw(100, w);
+            stw(107, mism);
         }
     }
+    stw(100, WORDS);
     stw(107, mism);
-    wr(dst.add(7), 0xDE79_3000); // done magic
-    stw(121, 0xDE79_3000);
+    wr(dst.add(7), 0xDE79_3100); // done magic
+    stw(121, 0xDE79_3100);
     stw(96, 74);
 
     // Heartbeat loop: SELF-HEALING living block (fw0s-proven page
@@ -1547,7 +1535,7 @@ pub unsafe extern "C" fn _start() -> ! {
         stw(3, 0x1000_0004);
         stw(4, 0x1000_0005);
         stw(5, 0x1000_0006);
-        stw(6, 0x2000_0042);
+        stw(6, 0x2000_0043);
         stw(7, HB);
         stw(10, ICAP_CR9.read_volatile());
         stw(11, ICAP_CR0.read_volatile());

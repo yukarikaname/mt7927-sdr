@@ -1354,6 +1354,18 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw74 (2026-12-30, offline-prepared, not yet fired): SCIF RX parser
+  dump (wm0 v69).** Replaces the fw71 register-snapshot block with an
+  8 KiB readback-verified dump of sec-1 `0xe0021800-0xe00237ff` (the
+  RX half beyond the fw73 TX pages) to `0x00414000` (host `0x094000`,
+  magic `0xDE793100`, gen marker `0x00430069`, 8-word header + 2048
+  words). Progress `st[96]=70` dumping / `74` done, `st[100]` source
+  word index, `st[107]` mismatch count, `st[121]` done magic. Builds
+  release (`8200` bytes < `0x3d10` budget, entry `_start`), `sh -n`
+  clean on `build/fire/fw74.sh`, lint pass. **No SCIF register writes
+  yet** — the TX experiment follows the RX decode. Blocked on an
+  explicit fire window.
+
 - **fw72 (driver, 2026-12-30): vendor-mode gate + 6 GHz restored.**
   No wm0 image change: `mt7925_run_firmware` now branches on the RAM
   trailer `fw_ver` — `___wm` keeps the synthetic NIC_CAPA/CLC-skip/

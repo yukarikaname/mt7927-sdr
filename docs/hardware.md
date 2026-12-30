@@ -405,6 +405,25 @@ handled by `0xe0020c08`. **Under wm0 the patch init never runs** (B4
 snapshot all zero, gp slots still stock), which is why SCIF is silent
 under wm0 — FW-1 can call the init or drive the registers directly.
 
-Next: dump sec-1 `0xe0021800-0xe00224ff` and run a minimal SCIF TX
-experiment (register writes `0x7c08f014/044`, packet via FIFO, watch
-queue state/timers) in a later fire window.
+**fw74 addendum (2026-12-30) — RX parser dump prepared offline
+(not fired).** The fw73 TX decode leaves the RX parser at
+`0xe0021800+` undumped. wm0 v69 (gen `0x20000043`) replaces the fw71
+snapshot block with a readback-verified dump of **`0xe0021800-
+0xe00237ff` (8 KiB, 2048 words)** to `0x00414000` (host `0x094000`,
+magic `0xDE793100`, gen marker `0x00430069`). Why 8 KiB: fw69's
+constant scanner read sec-1 clean through `0xe0037fff`, so the range
+is mapped/read-safe, and one fire covers the RX parser plus its
+neighbours instead of stopping at the `0x24ff` guess. Progress:
+`st[96]=70` while dumping / `74` done; `st[100]` = source word index
+(at crash/hang); `st[107]` = readback mismatch count; `st[121]` =
+done magic. No SCIF register writes in this fire — the first SCIF TX
+experiment is a separate step after the RX slot/parser layout is
+decoded. Fire script template (do NOT run without an explicit window):
+`build/fire/fw74.sh`. Expected header words:
+`DE793100 00430069 E0021800 00000800 0 0 0 DE793100`.
+
+Next: in a permitted fire window run fw74, disassemble the dumped RX
+parser (`tools/rom_disasm.py --gp`), then design the minimal SCIF TX
+experiment (patch init `0xe0020a9e` vs direct `0x7c08f014/044` wake +
+FIFO `0x7c08f054` packet with the `firmware/proto/src/scif.rs`
+header/CRC codec, watching `0xe00264fc` state/timers).
