@@ -388,8 +388,13 @@ silent init FULLY verified** — queue state 1 stable, **ctl_state 2**
 (TX-engine gate open), all four hook slots = predicted, logger/notify/
 ptr untouched, capture disarm works (CR0 write OK post-init; the SCIF
 hardware-init hooks reset the notify ring — benign), zero traps (§8.18).
-**fw84 = first responder transaction**: manual queue slot + TX-engine
-call `0xe0020f04` + portal counter observation.
+**fw84/fw85 FIRED (2026-12-30): the TX-engine call COMPLETES** (no
+traps, wm0 alive, silent init re-verified 4/4 slots + queue 1, slot
+write logged) — but every post-init register readback and all
+post-engine words come back as the f32-range [1.4,1.9] 0x3fcx3fxx
+pattern, identical across two passes. Three candidates (broken read
+path / active writer / window DMA sweep) — fw86's interleaved
+stability-read probe at four checkpoints separates them (§8.19).
 
 (Superseded staging note follows for context.) wm0 v69 (`gen 0x20000043`) dumps sec-1
 `0xe0021800-0xe00237ff` (8 KiB, readback-verified) to `0x00414000`

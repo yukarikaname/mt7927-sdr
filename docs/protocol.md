@@ -1068,3 +1068,54 @@ satisfied), observe the portal counters (`0x7c08f058` word counter,
 `0x7c08f078` byte counter, `0x7c08f048` free space, `0x7c08f05c`
 status) and the slot's progress accumulation. Keep fw83's disarm and
 pre-sets; expect the same clean-dump behavior.
+
+
+### 8.19 fw84/fw85 RESULT: the engine call completes — but the post-engine readback is corrupted (fw86 probe designed)
+
+**fw84 (wm0 v79)**: the TX-engine call `0xe0020f04` **completed without
+trapping** (`st[96]=144`, zero trap records, wm0 alive, HB ticking);
+silent init re-verified (4/4 slots, queue state 1); the manual slot
+write logged correctly. But every readback from word [32) on came back
+as the 0x3fcx3fxx pattern.
+
+**fw85 (wm0 v80, DMA-hardened: post-engine re-disarm + second-pass
+rewrite + first-pass copy)**: same story — `st[96]=147` (full sequence
+including the re-disarm), no traps, wm0 alive, but:
+
+- Pre-init reads ([20..24): logger/rxbuf/f058/irqmsk) — **clean**.
+- Post-init ULM2+patch-SRAM reads ([24..32): slots, queue) — **clean**
+  (4/4 predicted, state 1).
+- Post-init REGISTER reads ([32..36): ctl/irqmsk/free/sta) — **garbage
+  — including `0x7c08f02c` which read clean (0) 3 phases earlier at
+  [23]**. Same address, clean then garbage.
+- Everything from [43) on (pre/post-engine counters, queue, slot
+  readbacks, hook slot, done magic) — garbage; the first-pass copy
+  [57..67) is **word-for-word identical** to the second-pass values.
+- All garbage words are f32s in [1.4, 1.9] (u16 halves confined to
+  0x3fb8-0x3ff3, just under 2^14) — formatted data, not random SRAM.
+
+Three candidate explanations remain, and fw86 separates them:
+
+1. **Broken read path**: reads return the same garbage for every
+   address after some phase (the identical first/second passes fit);
+   something in the init/engine sequence changes how loads behave.
+2. **Active writer**: an MCU-like consumer woke on the slot pending=1
+   or the FIFO push and rewrites the queue/registers/slots with its own
+   state (the f32-range pattern would be its data); both passes read
+   the same stabilized values.
+3. **Window DMA sweep**: the capture engine's sample DMA clobbers the
+   dump words written before the sweep passes (monotonic frontier fits
+   the clean/garbage boundaries); the identical copies would then
+   require the sweep to write identical data to both regions (ring
+   wrap of a static DC buffer — possible but strained).
+
+**fw86 probe (wm0 v81) design**: interleaved stability reads — read
+{queue state, irqmsk, f058, slot w0} three times each with delays at
+FOUR checkpoints: (a) after init+disarm, (b) after the slot write,
+(c) after the engine call, (d) after a final re-disarm+delay. If the
+same-address values evolve across repetitions within a checkpoint →
+active writer; if garbage appears identically at every repetition →
+broken read path; if only the WINDOW words are garbage while the same
+reads into a second offset region stay clean → DMA sweep. Also read
+back the slot words immediately after writing (store verification) and
+log CR9/CR0 write-only states around each checkpoint.

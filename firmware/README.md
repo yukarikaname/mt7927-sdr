@@ -1354,6 +1354,17 @@ reference-comparison table in `docs/roadmap.md`).
   dump the RX page and design the first SCIF TX experiment for a later
   fire window.
 
+- **fw84/fw85 (2026-12-30, FIRED): first responder transaction —
+  the engine call completes, readback corrupted (wm0 v79/v80).** The
+  TX-engine call `0xe0020f04` ran to completion (st[96]=144/147, zero
+  traps, wm0 alive) after silent init re-verified (4/4 slots, queue
+  state 1) and a correctly-logged manual slot write. But post-init
+  register reads and all post-engine words return the f32-range
+  [1.4,1.9] 0x3fcx3fxx pattern — identical across two passes (re-disarm
+  + rewrite). Candidates: broken read path / active writer / window DMA
+  sweep; fw86's four-checkpoint interleaved stability reads separate
+  them (§8.19).
+
 - **fw83 (2026-12-30, FIRED): silent init fully verified (wm0
   v78).** Post-call ICAP disarm (CR0=IDLE, write-safe post-init) kept
   the dump clean: queue state 1 stable, **ctl_state 2** (TX-engine
